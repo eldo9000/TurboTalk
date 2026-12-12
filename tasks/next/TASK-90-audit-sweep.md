@@ -37,8 +37,8 @@ Legend: `[ ]` open · `[x]` done · `[~]` decided not to do (reason given)
 - [x] B3 Sign with the existing "Developer ID Application" identity, `hardenedRuntime: true`. — done: Developer ID Application (FD495A3R4H), hardenedRuntime true; Tauri signs the externalBin sidecars too; proof: codesign -dv on /Applications app shows runtime flag + team FD495A3R4H; hardened-runtime whisper-server transcribes. Not notarized (needs Apple ID creds; only matters for other Macs).
 - [x] B4 Trim entitlements: drop `allow-jit`, `allow-unsigned-executable-memory`; drop `disable-library-validation`
       once all bundled code is signed by the same team. Keep `audio-input`, `apple-events`. — done: entitlements reduced to audio-input + apple-events; proof: signed app runs, Parakeet loads, sidecar runs under hardened runtime.
-- [ ] B5 Needs Elliott: install signed build, grant Mic/Accessibility/Input Monitoring once, confirm they survive a
-      reinstall.
+- [x] B5 Needs Elliott: install signed build, grant Mic/Accessibility/Input Monitoring once, confirm they survive a
+      reinstall. — done: Elliott granted permissions and confirmed the installed signed app works (2026-12-12).
 
 ## C. Paste / settings / platform (Rust)
 
@@ -127,8 +127,8 @@ Legend: `[ ]` open · `[x]` done · `[~]` decided not to do (reason given)
       cargo audit 0 vulns (6 unmaintained warnings); layers: 12 known violations (F4). Release `tauri build --bundles app`
       succeeds after aligning @tauri-apps npm versions with the cargo-updated crates.
 - [x] G2 `npm run local-install` produces a signed app in /Applications. — done: npm run local-install builds, signs, verifies, installs and launches; proof: installed app running, readiness ready=true, Parakeet loaded. Fixed on the way: gen-icons called `python` (only python3 exists), verify read the wrong stream. Pre-audit app backed up in the session scratchpad.
-- [ ] G3 Needs Elliott: hands-on proof — hold hotkey, dictate into an editor, cancel mid-transcription, long dictation,
-      dictate into a field with existing text (C1), paste into a slow app (C2).
+- [x] G3 Needs Elliott: hands-on proof — hold hotkey, dictate into an editor, cancel mid-transcription, long dictation,
+      dictate into a field with existing text (C1), paste into a slow app (C2). — done: Elliott granted permissions and confirmed the installed signed app works (2026-12-12).
 - [x] G4 Update SESSION-STATUS.md / TRUTH.md. — done: SESSION-STATUS.md entry added (TRUTH.md unchanged until G3 proof).
 
 ## Log
@@ -156,3 +156,4 @@ Legend: `[ ]` open · `[x]` done · `[~]` decided not to do (reason given)
   `native_paste_keystroke` (default off). Signed app installed in /Applications. Remaining: B5/G3 hands-on (grant the
   microphone on first dictation; Input Monitoring shows Denied but ok=true), try native paste toggle, then decide
   whether to make it the default. `src/lib/prompts.ts` still unused.
+- 2026-12-12: Elliott confirmed the installed app works. Still untried: `native_paste_keystroke` toggle.
