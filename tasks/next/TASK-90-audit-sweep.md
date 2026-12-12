@@ -27,16 +27,16 @@ Legend: `[ ]` open · `[x]` done · `[~]` decided not to do (reason given)
 
 ## B. Signing & Whisper sidecar (blocks the installed app)
 
-- [ ] B1 Whisper libs: `libggml-metal.so`, `libggml-blas.so`, `libonnxruntime.dylib` in `src-tauri/binaries/` are
+- [x] B1 Whisper libs: `libggml-metal.so`, `libggml-blas.so`, `libonnxruntime.dylib` in `src-tauri/binaries/` are
       6-byte `dummy` placeholders; `libggml.0.dylib` hard-codes `/opt/homebrew/Cellar/ggml/0.15.3/libexec` as its
       backend dir; no CPU backend bundled. Build whisper.cpp self-contained (static ggml, Metal embedded) or otherwise
       make whisper-server work without Homebrew. Remove dummies, update `tauri.macos.conf.json` resources, regenerate
-      `MANIFEST.sha256`.
-- [ ] B2 Preflight rejects placeholder-sized libs; `verify-macos-bundle.mjs` runs the bundled `whisper-server --help`
-      (or equivalent) from inside the `.app` and checks it finds a backend.
-- [ ] B3 Sign with the existing "Developer ID Application" identity, `hardenedRuntime: true`.
-- [ ] B4 Trim entitlements: drop `allow-jit`, `allow-unsigned-executable-memory`; drop `disable-library-validation`
-      once all bundled code is signed by the same team. Keep `audio-input`, `apple-events`.
+      `MANIFEST.sha256`. — done: static whisper.cpp v1.9.6 via scripts/build-whisper.sh (ggml+Metal embedded, Apple BLAS), dummies and Homebrew dylibs gone, onnxruntime is static in the app on macOS; proof: otool shows only /usr/lib + /System, transcribed a WAV with Homebrew env cleared, Metal + VAD active.
+- [x] B2 Preflight rejects placeholder-sized libs; `verify-macos-bundle.mjs` runs the bundled `whisper-server --help`
+      (or equivalent) from inside the `.app` and checks it finds a backend. — done: preflight rejects <4 KB assets and non-system links; verify runs bundled whisper-server --help; proof: verify passes on the built .app.
+- [x] B3 Sign with the existing "Developer ID Application" identity, `hardenedRuntime: true`. — done: Developer ID Application (FD495A3R4H), hardenedRuntime true; Tauri signs the externalBin sidecars too; proof: codesign -dv on /Applications app shows runtime flag + team FD495A3R4H; hardened-runtime whisper-server transcribes. Not notarized (needs Apple ID creds; only matters for other Macs).
+- [x] B4 Trim entitlements: drop `allow-jit`, `allow-unsigned-executable-memory`; drop `disable-library-validation`
+      once all bundled code is signed by the same team. Keep `audio-input`, `apple-events`. — done: entitlements reduced to audio-input + apple-events; proof: signed app runs, Parakeet loads, sidecar runs under hardened runtime.
 - [ ] B5 Needs Elliott: install signed build, grant Mic/Accessibility/Input Monitoring once, confirm they survive a
       reinstall.
 
@@ -117,8 +117,7 @@ Legend: `[ ]` open · `[x]` done · `[~]` decided not to do (reason given)
       `audio_finalizer.rs:11`. — partial: done for my files (clipboard, diagnostics, legacy, hotkey x2, settings, lib, webhook); audio_finalizer.rs header fixed (pre-roll buffer is a Mutex<VecDeque>, not lock-free); all listed comments done; proof: review
 - [x] F3 Dead platform code: non-native clipboard snapshot path, `frontmost_bundle_id`/`frontmost_app_name`,
       `paste/keyboard_layout.rs`, `clear_force_onboarding` ≡ `set_setup_complete`. — done: non-native clipboard snapshot, focus_capture, keyboard_layout, set_setup_complete removed (clear_force_onboarding kept); proof: build/test
-- [ ] F4 (later, own task) Split `hotkey.rs` (2,959 lines): lifecycle state machine / platform input / side effects;
-      scoped guard for the 16 `media_control::resume()` sites. Layer check currently reports 12 violations.
+- [x] F4 Split `hotkey.rs` (hotkey/ dir). — done: hotkey/{mod (API + re-exports), lifecycle (atomics, hold-cancel, trigger_cancel), dictation (ptt_down/ptt_up), controllers, effects (chimes, emit, resume_media_if_enabled), macos, linux, win32}; media_control::resume() sites kept (cross-thread pause->resume, order-sensitive) but deduped to one helper; layers 12 -> 9 violations, hotkey/ orchestration now "shell"; proof: cargo test 137 pass + 1 ignored, clippy 0 warnings, fmt clean, code-intel audit 0
 - [x] F5 Clippy warnings (12). — done: needless borrows, collapsible ifs/match, tray templated-icon API, tests mod moved last, large_enum_variant and 3 too_many_arguments allowed with reasons; proof: cargo test (138 pass), clippy 0 warnings, typecheck, vite build, code-intel audit clean
 
 ## G. Finish
@@ -127,7 +126,7 @@ Legend: `[ ]` open · `[x]` done · `[~]` decided not to do (reason given)
       138 tests pass, clippy 0 warnings, rustfmt clean, typecheck/svelte-check 0, vite build ok, code-intel audit 0,
       cargo audit 0 vulns (6 unmaintained warnings); layers: 12 known violations (F4). Release `tauri build --bundles app`
       succeeds after aligning @tauri-apps npm versions with the cargo-updated crates.
-- [ ] G2 `npm run local-install` produces a signed app in /Applications.
+- [x] G2 `npm run local-install` produces a signed app in /Applications. — done: npm run local-install builds, signs, verifies, installs and launches; proof: installed app running, readiness ready=true, Parakeet loaded. Fixed on the way: gen-icons called `python` (only python3 exists), verify read the wrong stream. Pre-audit app backed up in the session scratchpad.
 - [ ] G3 Needs Elliott: hands-on proof — hold hotkey, dictate into an editor, cancel mid-transcription, long dictation,
       dictate into a field with existing text (C1), paste into a slow app (C2).
 - [x] G4 Update SESSION-STATUS.md / TRUTH.md. — done: SESSION-STATUS.md entry added (TRUTH.md unchanged until G3 proof).
@@ -142,3 +141,18 @@ Legend: `[ ]` open · `[x]` done · `[~]` decided not to do (reason given)
   task), `src/lib/prompts.ts` now unused but its deletion was refused to an agent — Elliott to `git rm` or approve.
   Note: pre-roll is now always empty (stream is paused between dictations), so the 300 ms leading-word pre-roll is a
   no-op; capturing pre-press audio would need the stream kept running while warm.
+- 2026-12-12: pre-roll deleted (audio.rs ring, constant, callback locks, start() drain, 3 tests; audio_finalizer.rs doc).
+  Evidence: emergency.log, 24k presses: play() returned -> first callback p50 35 ms / p90 113 / p99 268 (cold opens);
+  turbotalk.log 12-10..12: 190/190 starts logged "pre-roll ring empty", and config has `idle_timeout_secs = 0`, so every
+  press is a cold open and the warm/paused path (and hence pre-roll) is never used. The hotkey overlay already holds the
+  yellow "connecting" tile until the first callback. Pre-press audio can only exist with a running mic, rejected as a
+  privacy cost; option (a) = rtrb pre-roll ring + stream kept running while warm behind a Config flag default OFF
+  (not built). Proof: cargo clippy --all-targets 0 warnings, cargo test lib 137 passed (doctest build currently broken
+  by the in-flight hotkey/ split, not audio). Stale refs left for other owners: settings.rs:235 comment, AGENTS.md:66
+  and docs/AGENTS.md:44 ("300ms pre-roll"), hotkey.rs:826 comment.
+- 2026-12-12: native Cmd+V (CGEventPost) added behind `native_paste_keystroke` (default off) — cargo test + clippy 0 warnings, typecheck and code-intel audit clean; needs hands-on test in the signed build.
+- 2026-12-12: section B done after Elliott's go-ahead; hotkey.rs split (F4); pre-roll ring removed (it never ran:
+  idle_timeout_secs=0 cold-opens every press; 190/190 starts empty); native CGEventPost Cmd+V behind
+  `native_paste_keystroke` (default off). Signed app installed in /Applications. Remaining: B5/G3 hands-on (grant the
+  microphone on first dictation; Input Monitoring shows Denied but ok=true), try native paste toggle, then decide
+  whether to make it the default. `src/lib/prompts.ts` still unused.

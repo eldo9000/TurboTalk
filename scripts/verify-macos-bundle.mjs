@@ -3,7 +3,7 @@
 // This runs after `tauri build`; preflight checks source assets, this checks
 // the produced app that users actually launch.
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -80,15 +80,14 @@ console.log('[verify-macos-bundle] codesign --verify passed');
 
 // The bundled sidecar must actually start from inside the app (catches
 // missing backends / broken static builds that file checks can't see).
-try {
-  const out = execFileSync(server, ['--help'], { stdio: 'pipe', encoding: 'utf8', env: {} });
-  if (!/--inference-path/.test(out)) throw new Error('unexpected --help output');
-} catch (err) {
-  // whisper-server --help exits non-zero on some versions; accept if usage printed.
-  const text = String(err.stdout || '') + String(err.stderr || '');
-  if (!/--inference-path/.test(text)) {
+{
+  // Usage goes to stderr and the exit code varies by version, so check the
+  // combined output for a flag the app depends on.
+  const res = spawnSync(server, ['--help'], { encoding: 'utf8', env: {} });
+  const text = `${res.stdout || ''}${res.stderr || ''}`;
+  if (res.error || !/--inference-path/.test(text)) {
     console.error('[verify-macos-bundle] bundled whisper-server failed to run:');
-    console.error(text.trim() || String(err.message));
+    console.error((res.error && String(res.error)) || text.trim() || `exit ${res.status}`);
     process.exit(1);
   }
 }
