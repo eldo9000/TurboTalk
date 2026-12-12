@@ -195,7 +195,7 @@ export type AudioConfig = {
 	/**
 	 *  Mic warmth: how long the cpal input stream stays open after a recording
 	 *  ends, in seconds. Trade-off: warm = no CoreAudio cold-start on the next
-	 *  press (≈200 ms saved + pre-roll ring intact); cold = macOS restores
+	 *  press (≈200 ms saved); cold = macOS restores
 	 *  normal system audio routing immediately (YouTube/music stops sounding
 	 *  like a phone call). 0 = OFF (close immediately on stop).
 	 */

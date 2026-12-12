@@ -59,8 +59,9 @@
     {
       "name": "platform",
       "paths": [
-        "src-tauri/src/hotkey.rs",
-        "src-tauri/src/hotkey_win32.rs",
+        "src-tauri/src/hotkey/macos.rs",
+        "src-tauri/src/hotkey/linux.rs",
+        "src-tauri/src/hotkey/win32.rs",
         "src-tauri/src/paste/**/*.rs",
         "src-tauri/src/permissions.rs",
         "src-tauri/src/macos_input_monitoring.rs",
@@ -76,6 +77,11 @@
       "paths": [
         "src-tauri/src/lib.rs",
         "src-tauri/src/main.rs",
+        "src-tauri/src/hotkey/mod.rs",
+        "src-tauri/src/hotkey/lifecycle.rs",
+        "src-tauri/src/hotkey/dictation.rs",
+        "src-tauri/src/hotkey/controllers.rs",
+        "src-tauri/src/hotkey/effects.rs",
         "src-tauri/src/recorder.rs",
         "src-tauri/src/tray.rs",
         "src-tauri/src/windowing.rs",

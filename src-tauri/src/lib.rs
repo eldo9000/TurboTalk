@@ -190,7 +190,7 @@ fn simulate_rejection(app: tauri::AppHandle) {
             "flaky": true,
         }),
     );
-    crate::hotkey::common::play_chime(&app, crate::hotkey::common::ChimeEvent::Error);
+    crate::hotkey::play_chime(&app, crate::hotkey::ChimeEvent::Error);
     show_main_and_open_history(app.clone());
     tracing::info!("[debug] simulate_rejection emitted transcription-rejected event");
 }

@@ -63,7 +63,7 @@ TurboTalk touches platform boundaries on every hotkey, audio callback, clipboard
 
 ## Key Modules
 
-See `docs/ARCHITECTURE.md`. Core: `audio.rs` (cpal mic, 45s idle-close, 600 s capture cap), `recorder.rs` (6-state dictation lifecycle), `transcribe.rs` (whisper.cpp sidecar, 300ms pre-roll), `hotkey.rs` (CGEventTap), `cleanup.rs` (deterministic text cleanup, no LLM; ollama is gone), `paste/` (three tiers: Accessibility injection, then NSPasteboard + synthetic Cmd+V, then clipboard-only).
+See `docs/ARCHITECTURE.md`. Core: `audio.rs` (cpal mic, 45s idle-close, 600 s capture cap), `recorder.rs` (6-state dictation lifecycle), `transcribe.rs` (static whisper.cpp sidecar or Parakeet; no pre-roll — leading words rely on fast stream start + the yellow "connecting" overlay tile), `hotkey/` (CGEventTap listener + dictation lifecycle), `cleanup.rs` (deterministic text cleanup, no LLM; ollama is gone), `paste/` (three tiers: Accessibility injection, then NSPasteboard + synthetic Cmd+V, then clipboard-only).
 
 **Known exception to the no-osascript rule:** `paste/synthetic_keys.rs` sends Cmd+V via `osascript` (System Events) by default. A native `CGEventPost` path exists behind `Config.native_paste_keystroke` (default off, experimental; falls back to osascript on any error). The earlier CGEvent attempt crashed with EXC_BREAKPOINT on macOS 26 ad-hoc builds, most likely from TIS keyboard-layout calls off the main thread; the native path resolves the layout on the main thread. Flip the default and delete the osascript path only after a hands-on test in the Developer ID signed build (TASK-90 B3/G2); until then do not add other osascript uses.
 

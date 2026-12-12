@@ -41,7 +41,7 @@ See `ARCHITECTURE.md` for the full module plan. Key modules in `src-tauri/src/`:
 
 - `audio.rs` — mic capture via `cpal`; keeps stream warm between recordings (45s idle-close watchdog)
 - `recorder.rs` — 6-state dictation lifecycle (Ready / Recording / FinalizingAudio / Transcribing / Cleaning / Pasting)
-- `transcribe.rs` — whisper.cpp sidecar wrapper; 300ms pre-roll ring buffer for leading-word preservation
+- `transcribe.rs` — whisper.cpp sidecar wrapper (static build, scripts/build-whisper.sh) and Parakeet backend
 - `paste.rs` — active-app text injection (arboard + osascript on macOS)
 - `hotkey.rs` — global push-to-talk via CGEventTap (macOS); stub on other platforms
 - `cleanup.rs` — LLM postprocessor (Chaperone Layer); emits `chaperone-fallback` ui-error toast on failure

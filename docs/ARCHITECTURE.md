@@ -48,7 +48,7 @@
 
 | Module | Responsibility | Key Crate |
 |---|---|---|
-| `hotkey.rs` | Register global push-to-talk binding; emit press/release events | `tauri-apps/global-hotkey` |
+| `hotkey/` | Register global push-to-talk binding; emit press/release events | `tauri-apps/global-hotkey` |
 | `audio.rs` | Open mic stream, buffer 16kHz mono PCM into a ring | `cpal`, `hound` |
 | `recorder.rs` | State machine: Ready → Recording → Transcribing → Ready | (own) |
 | `transcribe.rs` | Spawn whisper.cpp sidecar, feed WAV, parse stdout | `tokio`, sidecar |
