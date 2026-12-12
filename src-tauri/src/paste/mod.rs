@@ -123,7 +123,7 @@ pub fn paste(text: &str, app: &tauri::AppHandle) -> anyhow::Result<bool> {
         }
     }
 
-    synthetic_keys::post_cmd_v();
+    send_cmd_v(app);
 
     if ax_trusted && crate::settings::load().restore_clipboard {
         // Cmd+V is delivered asynchronously and slow apps (Electron, Xcode) can
@@ -158,6 +158,24 @@ pub fn paste(text: &str, app: &tauri::AppHandle) -> anyhow::Result<bool> {
         );
         Ok(false)
     }
+}
+
+/// Send Cmd+V: native CGEventPost when `native_paste_keystroke` is on (falling
+/// back to osascript on any error), osascript otherwise.
+#[cfg(target_os = "macos")]
+fn send_cmd_v(app: &tauri::AppHandle) {
+    if synthetic_keys::should_try_native(crate::settings::load().native_paste_keystroke) {
+        // TIS keyboard-layout APIs must run on the main thread.
+        let result = dispatch_native(app, synthetic_keys::resolve_v_keycode)
+            .and_then(synthetic_keys::post_cmd_v_native);
+        match result {
+            Ok(()) => return,
+            Err(e) => {
+                tracing::warn!("[paste] native Cmd+V failed, falling back to osascript: {e}")
+            }
+        }
+    }
+    synthetic_keys::post_cmd_v();
 }
 
 #[cfg(target_os = "macos")]

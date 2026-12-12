@@ -380,6 +380,7 @@
   let cfgBackendVariant    = $state('');
   let cfgPauseMediaOnDictate = $state(true);
   let cfgRestoreClipboard = $state(true);
+  let cfgNativePasteKeystroke = $state(false);
   let cfgLogTranscripts = $state(false);
   let readinessModelPresent = $state(false);
   let cfgIdleTimeout       = $state(0);
@@ -540,6 +541,7 @@
       backend_variant: cfgBackendVariant,
       pause_media_on_dictate: cfgPauseMediaOnDictate,
       restore_clipboard: cfgRestoreClipboard,
+      native_paste_keystroke: cfgNativePasteKeystroke,
       log_transcripts: cfgLogTranscripts,
       show_splash: cfgShowSplash,
       cleanup: {
@@ -668,6 +670,7 @@
     cfgBackendVariant    = cfg.backend_variant                   ?? '';
     cfgPauseMediaOnDictate = cfg.pause_media_on_dictate          ?? true;
     cfgRestoreClipboard = cfg.restore_clipboard                  ?? true;
+    cfgNativePasteKeystroke = cfg.native_paste_keystroke         ?? false;
     cfgLogTranscripts = cfg.log_transcripts                      ?? false;
     cfgShowSplash        = cfg.show_splash                     ?? true;
     cfgLaunchLogin       = launch;
@@ -1011,6 +1014,7 @@
       cfgBackendVariant    = initialCfg.backend_variant                   ?? '';
       cfgPauseMediaOnDictate = initialCfg.pause_media_on_dictate          ?? true;
       cfgRestoreClipboard = initialCfg.restore_clipboard                  ?? true;
+      cfgNativePasteKeystroke = initialCfg.native_paste_keystroke         ?? false;
       cfgLogTranscripts = initialCfg.log_transcripts                      ?? false;
       cfgShowSplash        = initialCfg.show_splash                     ?? true;
       // Splash card: show for 2 seconds on startup, then auto-dismiss.
@@ -1193,6 +1197,7 @@
         bind:cfgSoundVolume
         bind:cfgPauseMediaOnDictate
         bind:cfgRestoreClipboard
+        bind:cfgNativePasteKeystroke
         bind:cfgLogTranscripts
         {ZOOM_LEVELS}
         bind:zoomIdx

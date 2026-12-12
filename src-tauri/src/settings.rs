@@ -83,6 +83,10 @@ pub struct Config {
     /// Restore the clipboard contents that existed before auto-paste. Defaults on.
     #[serde(default = "default_true")]
     pub restore_clipboard: bool,
+    /// Experimental: send Cmd+V via CGEventPost instead of osascript (falls
+    /// back to osascript on error). macOS only. Defaults off.
+    #[serde(default)]
+    pub native_paste_keystroke: bool,
     /// Write every dictation transcript, in plaintext, to the local
     /// `transcripts.*.log` debug files. Opt-in; defaults off.
     #[serde(default)]
@@ -393,6 +397,7 @@ impl Default for Config {
             show_splash: true,
             pause_media_on_dictate: true,
             restore_clipboard: true,
+            native_paste_keystroke: false,
             log_transcripts: false,
         }
     }
@@ -928,6 +933,13 @@ pub fn save(cfg: &Config) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_paste_keystroke_defaults_off() {
+        assert!(!Config::default().native_paste_keystroke);
+        let cfg: Config = toml::from_str("").unwrap();
+        assert!(!cfg.native_paste_keystroke);
+    }
 
     #[test]
     fn cleanup_mode_accepts_known_lowercase_tokens() {

@@ -318,6 +318,11 @@ export type Config = {
 	// Restore the clipboard contents that existed before auto-paste. Defaults on.
 	restore_clipboard?: boolean,
 	/**
+	 *  Experimental: send Cmd+V via CGEventPost instead of osascript (falls
+	 *  back to osascript on error). macOS only. Defaults off.
+	 */
+	native_paste_keystroke?: boolean,
+	/**
 	 *  Write every dictation transcript, in plaintext, to the local
 	 *  `transcripts.*.log` debug files. Opt-in; defaults off.
 	 */
