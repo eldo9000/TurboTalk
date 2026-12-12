@@ -4,7 +4,7 @@
   "version": "0.9.8",
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "node scripts/dev-server.mjs",
     "build": "vite build",
     "preview": "vite preview",
     "tauri": "tauri",

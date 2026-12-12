@@ -24,6 +24,7 @@
     cfgSoundOnError = $bindable(),
     cfgSoundVolume = $bindable(),
     cfgPauseMediaOnDictate = $bindable(),
+    cfgRestoreClipboard = $bindable(),
     ZOOM_LEVELS = [],
     zoomIdx = $bindable(),
     hotkeySide = $bindable(),
@@ -136,6 +137,19 @@
           onclick={() => { cfgPauseMediaOnDictate = false; onSaveSettings(); }}
           class={seg(!cfgPauseMediaOnDictate, 1, 2)}
           data-tip="Let media continue playing during dictation">Disabled</button>
+      </div>
+    </div>
+    <div class="tt-row tt-row-field" data-tip="Restore the clipboard contents from before auto-paste">
+      <span class="tt-lbl">Restore Clipboard</span>
+      <div class="tt-seg tt-setting-seg">
+        <button
+          onclick={() => { cfgRestoreClipboard = true; onSaveSettings(); }}
+          class={seg(cfgRestoreClipboard, 0, 2)}
+          data-tip="Return the previous clipboard contents after pasting">Enabled</button>
+        <button
+          onclick={() => { cfgRestoreClipboard = false; onSaveSettings(); }}
+          class={seg(!cfgRestoreClipboard, 1, 2)}
+          data-tip="Keep the transcript on the clipboard after pasting">Disabled</button>
       </div>
     </div>
     <div class="tt-row tt-row-field tt-recording-select-row" data-tip="Which key triggers push-to-talk">

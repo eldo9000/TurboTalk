@@ -11,8 +11,8 @@
   } = $props();
 </script>
 
-<div class="flex-1 min-h-0 overflow-y-auto pb-4 bg-[var(--surface)]">
-  <div class="tt-set" style="min-height:auto">
+<div class="flex flex-col flex-1 min-h-0 overflow-y-auto pb-4 bg-[var(--surface)]">
+  <div class="tt-set flex flex-col flex-1 min-h-0" style="min-height:auto">
     {#if cfgBackend === 'whisper'}
     <div class="tt-section">
       <div class="subsection-hd"><span class="subsection-hd-title">Post-processing</span></div>
@@ -38,17 +38,16 @@
     </div>
     {/if}
 
-    <div class="tt-section tt-section-last">
+    <div class="tt-section tt-section-last" class:flex={cfgBackend !== 'whisper'} class:flex-col={cfgBackend !== 'whisper'} class:flex-1={cfgBackend !== 'whisper'} class:min-h-0={cfgBackend !== 'whisper'}>
       <div class="subsection-hd"><span class="subsection-hd-title">Replacements</span></div>
-      <div class="tt-row tt-row-col">
+      <div class="tt-row tt-row-col" class:flex={cfgBackend !== 'whisper'} class:flex-col={cfgBackend !== 'whisper'} class:flex-1={cfgBackend !== 'whisper'} class:min-h-0={cfgBackend !== 'whisper'}>
         <label for="anti-vocabulary" class="tt-lbl tt-lbl-fixed">Word list</label>
         <textarea
           id="anti-vocabulary"
           value={cfgAntiVocabulary}
           onchange={(e) => actions.setAntiVocabulary(e.currentTarget.value)}
-          rows="9"
           placeholder={"groq = grok\nfluant = fluent\naptible"}
-          class="tt-input tt-mono"
+          class="tt-input tt-mono" class:flex-1={cfgBackend !== 'whisper'} class:min-h-24={cfgBackend !== 'whisper'}
           spellcheck="false"
         ></textarea>
         <p class="tt-desc">Persistent ASR misspellings. One per line: <code class="tt-code">from = to</code> replaces a word, bare <code class="tt-code">word</code> removes it. Spaces around <code class="tt-code">=</code> optional. Case-insensitive, whole-word only.</p>

@@ -364,6 +364,8 @@ export type Config = {
 	 *  resume when the transcript is pasted. Defaults on.
 	 */
 	pause_media_on_dictate?: boolean,
+	// Restore the clipboard contents that existed before auto-paste. Defaults on.
+	restore_clipboard?: boolean,
 };
 
 /**

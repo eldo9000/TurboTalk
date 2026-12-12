@@ -143,7 +143,7 @@ pub fn paste(text: &str, app: &tauri::AppHandle) -> anyhow::Result<bool> {
 
     synthetic_keys::post_cmd_v();
 
-    if ax_trusted {
+    if ax_trusted && crate::settings::load().restore_clipboard {
         std::thread::sleep(std::time::Duration::from_millis(200));
         if let Some(snapshot) = native_snapshot {
             match dispatch_native(app, move || {
@@ -164,6 +164,9 @@ pub fn paste(text: &str, app: &tauri::AppHandle) -> anyhow::Result<bool> {
         } else {
             tracing::warn!("[paste] Tier 2 — no native snapshot, clipboard left as-is");
         }
+        Ok(true)
+    } else if ax_trusted {
+        tracing::info!("[paste] Tier 2 — clipboard restore disabled; transcript left on clipboard");
         Ok(true)
     } else {
         tracing::info!(

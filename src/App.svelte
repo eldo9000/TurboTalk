@@ -385,6 +385,7 @@
   let cfgBackend           = $state('parakeet'); // 'whisper' | 'parakeet'
   let cfgBackendVariant    = $state('');
   let cfgPauseMediaOnDictate = $state(true);
+  let cfgRestoreClipboard = $state(true);
   let readinessModelPresent = $state(false);
   let cfgIdleTimeout       = $state(0);
   let pendingTimeouts = new Set();
@@ -543,6 +544,7 @@
       backend: cfgBackend,
       backend_variant: cfgBackendVariant,
       pause_media_on_dictate: cfgPauseMediaOnDictate,
+      restore_clipboard: cfgRestoreClipboard,
       show_splash: cfgShowSplash,
       cleanup: {
         mode: cfgCleanupMode,
@@ -695,6 +697,7 @@
     cfgBackend           = cfg.backend                          ?? 'parakeet';
     cfgBackendVariant    = cfg.backend_variant                   ?? '';
     cfgPauseMediaOnDictate = cfg.pause_media_on_dictate          ?? true;
+    cfgRestoreClipboard = cfg.restore_clipboard                  ?? true;
     cfgShowSplash        = cfg.show_splash                     ?? true;
     cfgLaunchLogin       = launch;
     audioDevices         = devs;
@@ -1039,6 +1042,7 @@
       cfgBackend           = initialCfg.backend                          ?? 'parakeet';
       cfgBackendVariant    = initialCfg.backend_variant                   ?? '';
       cfgPauseMediaOnDictate = initialCfg.pause_media_on_dictate          ?? true;
+      cfgRestoreClipboard = initialCfg.restore_clipboard                  ?? true;
       cfgShowSplash        = initialCfg.show_splash                     ?? true;
       // Splash card: show for 2 seconds on startup, then auto-dismiss.
       if (cfgShowSplash) {
@@ -1219,6 +1223,7 @@
         bind:cfgSoundOnError
         bind:cfgSoundVolume
         bind:cfgPauseMediaOnDictate
+        bind:cfgRestoreClipboard
         {ZOOM_LEVELS}
         bind:zoomIdx
         bind:hotkeySide

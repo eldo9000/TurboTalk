@@ -10,7 +10,7 @@ export default defineConfig({
   clearScreen: false,
   server: {
     host: '127.0.0.1',
-    port: 1431,
+    port: 19131,
     strictPort: true,
     watch: {
       ignored: ['**/src-tauri/**', '**/src/bindings.ts'],

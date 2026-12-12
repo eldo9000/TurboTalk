@@ -4,7 +4,7 @@
   "identifier": "com.turbotalk.dictation2",
   "build": {
     "frontendDist": "../dist",
-    "devUrl": "http://127.0.0.1:1431",
+    "devUrl": "http://127.0.0.1:19131",
     "beforeDevCommand": "npm run dev",
     "beforeBuildCommand": "npm run build"
   },

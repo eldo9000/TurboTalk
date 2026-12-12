@@ -80,6 +80,9 @@ pub struct Config {
     /// resume when the transcript is pasted. Defaults on.
     #[serde(default = "default_true")]
     pub pause_media_on_dictate: bool,
+    /// Restore the clipboard contents that existed before auto-paste. Defaults on.
+    #[serde(default = "default_true")]
+    pub restore_clipboard: bool,
 }
 
 fn default_sound_volume() -> f32 {
@@ -385,6 +388,7 @@ impl Default for Config {
             backend_variant: String::new(),
             show_splash: true,
             pause_media_on_dictate: true,
+            restore_clipboard: true,
         }
     }
 }

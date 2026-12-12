@@ -465,6 +465,18 @@ Auto cancel follow-up: a second press while Auto mode is recording now waits for
 
 **Proof:** `cargo check --manifest-path src-tauri/Cargo.toml`, `npm run typecheck`, and `git diff --check` pass.
 
+Clipboard restore setting: added a persisted `restore_clipboard` option, defaulting on for existing and new configs. Settings now offers Enabled/Disabled; when disabled, auto-paste leaves the transcript on the clipboard instead of restoring the previous contents.
+
+**Proof:** `cargo check --manifest-path src-tauri/Cargo.toml` and `npm run typecheck` pass. Installed-app runtime proof is still needed.
+
+Dev-server lifecycle fix: replaced the raw `vite` npm dev command with a project-scoped launcher that removes only stale TurboTalk Vite listeners on port 19131 before startup and forwards termination signals to Vite. The development port was moved from 1431 to 19131 to avoid conflicts with other local apps.
+
+**Proof:** launcher syntax check passed; start/terminate smoke test left port 19131 free.
+
+Edits layout: the Replacement word-list textarea now flexes to fill the available Edits tab height when using the Parakeet backend, growing and shrinking with the TurboTalk window instead of staying fixed at nine rows. Whisper's additional editor controls retain their natural layout.
+
+**Proof:** `npm run typecheck` and `git diff --check` pass.
+
 ## Outstanding
 - Tray icon may still not be visible on user's display — needs user confirmation. Check both monitors and any Bartender/Ice/Hidden Bar software.
 - Tray icon pixel size for macOS should be 22×22 (not 44×44) — low priority now that title text is visible.

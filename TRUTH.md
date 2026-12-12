@@ -51,7 +51,7 @@ reqwest's blocking-client default 30 s timeout. Now set to an explicit 120 s.
 
 **Hotkey modes — both hold and toggle confirmed 2026-06-16:** terminal launch now stays up, and the current hotkey flow works in real use with both press-and-hold and toggle-style operation.
 
-**Terminal launch path — confirmed 2026-06-16:** `npm run tauri dev` now starts on `127.0.0.1:1431`, launches the Rust app, and stays alive. The earlier `::1:1428` bind failure was a localhost port conflict, not a broken app.
+**Terminal launch path — confirmed 2026-06-16:** `npm run tauri dev` starts on `127.0.0.1:19131`, launches the Rust app, and stays alive. The earlier `::1:1428` bind failure was a localhost port conflict, not a broken app.
 
 **Current hotkey startup state:** on the current macOS/ad-hoc build, `AXIsProcessTrusted()` returns false even when the app appears in Accessibility. The app treats Accessibility as granted for onboarding and relies on the IOHID/Input Monitoring keyboard fallback. Codex-launched tests are not authoritative for Input Monitoring because TCC attributes the request to responsible process `com.openai.codex` with requester `com.turbotalk.dictation`.
 
