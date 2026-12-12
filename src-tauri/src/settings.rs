@@ -430,10 +430,21 @@ pub(crate) fn config_path() -> PathBuf {
 /// - macOS: `~/Library/Application Support/turbotalk/`
 /// - Linux: `~/.config/turbotalk/`
 /// - Windows: `%APPDATA%/turbotalk/`
+///
+/// Debug builds (`tauri dev`, which also uses the `.dev` bundle identifier from
+/// `tauri.dev.conf.json`) use `turbotalk-dev` instead, so a dev run never reads
+/// or writes the installed app's config, history, models or onboarding flags.
+/// This is chosen at compile time because `data_dir()` is needed before the
+/// Tauri app (and its identifier) exists.
 pub fn data_dir() -> PathBuf {
+    let name = if cfg!(debug_assertions) {
+        "turbotalk-dev"
+    } else {
+        "turbotalk"
+    };
     dirs::config_dir()
         .unwrap_or_else(|| dirs::home_dir().unwrap_or_default())
-        .join("turbotalk")
+        .join(name)
 }
 
 pub(crate) fn history_path() -> PathBuf {
@@ -695,7 +706,7 @@ pub struct LoadConfigResult {
 fn migrate_data_dir() {
     let new = data_dir();
     let old = legacy_data_dir();
-    if old == new || !old.exists() {
+    if old == new || !old.exists() || cfg!(debug_assertions) {
         return;
     }
     // Ensure the new directory exists (it usually does by now, but guard).

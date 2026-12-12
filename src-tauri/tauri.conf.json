@@ -52,19 +52,13 @@
       "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' ipc: http://ipc.localhost"
     }
   },
-  "plugins": {
-    "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDFBREY0NTM2QUJBNDU0QTQKUldTa1ZLU3JOa1hmR25rQytkaDZjNkgrMzU0eWtVcGcvNmdiekl1VlpmMldZQmxmcGpncWRhelcK",
-      "endpoints": [
-        "https://github.com/eldo9000/TurboTalk/releases/latest/download/latest.json"
-      ]
-    }
-  },
   "bundle": {
     "active": true,
     "targets": "all",
-    "createUpdaterArtifacts": false,
-    "externalBin": ["binaries/whisper-cli", "binaries/whisper-server"],
+    "externalBin": [
+      "binaries/whisper-cli",
+      "binaries/whisper-server"
+    ],
     "macOS": {
       "signingIdentity": "-",
       "hardenedRuntime": false,

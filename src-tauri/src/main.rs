@@ -3,7 +3,8 @@
 
 fn main() {
     // Single-instance guard (Windows only): exit silently if another TurboTalk
-    // is running, via a named mutex. macOS/Linux have no guard here.
+    // is running, via a named mutex. macOS/Linux rely on
+    // tauri-plugin-single-instance (registered first in lib.rs `run()`).
     #[cfg(target_os = "windows")]
     {
         use std::ffi::CString;

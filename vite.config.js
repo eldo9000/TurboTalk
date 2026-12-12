@@ -1,6 +1,7 @@
 import { defineConfig } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import tailwindcss from '@tailwindcss/vite';
+import { DEV_PORT } from './scripts/dev-port.mjs';
 
 export default defineConfig({
   plugins: [
@@ -10,7 +11,7 @@ export default defineConfig({
   clearScreen: false,
   server: {
     host: '127.0.0.1',
-    port: 19131,
+    port: DEV_PORT,
     strictPort: true,
     watch: {
       ignored: ['**/src-tauri/**', '**/src/bindings.ts'],

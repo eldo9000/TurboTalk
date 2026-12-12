@@ -18,7 +18,8 @@
     "core:window:allow-outer-size",
     "core:window:allow-current-monitor",
     "core:window:allow-start-dragging",
-    "dialog:allow-open",
-    "updater:default"
+    "core:window:allow-hide",
+    "core:app:allow-version",
+    "dialog:allow-open"
   ]
 }

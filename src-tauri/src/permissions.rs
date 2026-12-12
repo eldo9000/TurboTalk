@@ -611,7 +611,7 @@ pub fn restart_app(app: tauri::AppHandle) {
 /// `service` must be one of: "accessibility" | "input_monitoring"
 #[tauri::command]
 #[specta::specta]
-pub fn reset_tcc_entry(service: String) -> Result<(), String> {
+pub fn reset_tcc_entry(app: tauri::AppHandle, service: String) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         let tcc_service = match service.as_str() {
@@ -622,7 +622,7 @@ pub fn reset_tcc_entry(service: String) -> Result<(), String> {
         let status = std::process::Command::new("tccutil")
             .arg("reset")
             .arg(tcc_service)
-            .arg("com.turbotalk.dictation2")
+            .arg(app.config().identifier.as_str())
             .status()
             .map_err(|e| format!("tccutil failed to launch: {e}"))?;
         if status.success() {
@@ -636,7 +636,7 @@ pub fn reset_tcc_entry(service: String) -> Result<(), String> {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = service;
+        let _ = (app, service);
         Err("Permission reset only supported on macOS".into())
     }
 }

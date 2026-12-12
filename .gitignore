@@ -8,7 +8,7 @@ node_modules/
 build/TurboTalk-*
 .build-dmg/
 
-# Pre-built binaries — download with `npm run fetch-binaries`
+# Pre-built binaries — fetch with `npm run fetch-sidecars`
 # (or copy from a previous build). Not tracked in git.
 src-tauri/binaries/
 src-tauri/resources/silero_vad.onnx

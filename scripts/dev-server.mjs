@@ -1,8 +1,9 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { resolve } from 'node:path';
+import { DEV_PORT } from './dev-port.mjs';
 
 const projectRoot = resolve(new URL('..', import.meta.url).pathname);
-const port = '19131';
+const port = String(DEV_PORT);
 
 function listeningPids() {
   try {

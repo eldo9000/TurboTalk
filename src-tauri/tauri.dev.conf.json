@@ -1,0 +1,5 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "identifier": "com.turbotalk.dictation2.dev",
+  "productName": "Turbo Talk Dev"
+}

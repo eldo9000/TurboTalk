@@ -1,7 +1,6 @@
 <script>
   import { seg } from './lib/utils';
   import Select from '@libre/ui/src/components/Select.svelte';
-  import UpdateManager from './UpdateManager.svelte';
 
   let {
     cfgHotkeyMode = $bindable(),
@@ -302,18 +301,13 @@
           data-tip="Show the Turbo Talk splash window at startup">Show Splash</button>
       </div>
     </div>
-    <div class="tt-row tt-row-field" data-tip="Reset settings and history, or check for a newer version">
-      <div class="flex gap-2 w-full">
-        <button
-          onclick={onResetOpen}
-          class="tt-btn tt-btn-danger-hover flex-1 justify-center"
-        >
-          Reset / Clear Caches
-        </button>
-        <div class="flex-1">
-          <UpdateManager />
-        </div>
-      </div>
+    <div class="tt-row tt-row-field" data-tip="Reset settings and history">
+      <button
+        onclick={onResetOpen}
+        class="tt-btn tt-btn-danger-hover w-full justify-center"
+      >
+        Reset / Clear Caches
+      </button>
     </div>
   </div>
 

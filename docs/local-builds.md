@@ -24,7 +24,8 @@ For the full suite (Rust lint, frontend tests), run:
 ```powershell
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
 cargo fmt --manifest-path src-tauri/Cargo.toml --check
-npm test
+npm run typecheck
+cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
 ### Release Builds

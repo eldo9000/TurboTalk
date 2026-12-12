@@ -7,7 +7,7 @@
     "dev": "node scripts/dev-server.mjs",
     "build": "vite build",
     "preview": "vite preview",
-    "tauri": "tauri",
+    "tauri": "node scripts/tauri.mjs",
     "gen-icons": "python src-tauri/icons/gen_icons.py",
     "preflight": "node scripts/preflight.mjs",
     "fetch-onnxruntime": "node scripts/fetch-onnxruntime.mjs",
@@ -25,10 +25,7 @@
     "@fontsource/geist": "^5.2.8",
     "@libre/ui": "file:./common-js",
     "@tauri-apps/api": "^2",
-    "@tauri-apps/plugin-autostart": "^2.5.1",
-    "@tauri-apps/plugin-dialog": "^2",
-    "@tauri-apps/plugin-updater": "^2",
-    "@tauri-apps/plugin-process": "^2"
+    "@tauri-apps/plugin-dialog": "^2"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^7",
