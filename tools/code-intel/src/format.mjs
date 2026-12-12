@@ -19,7 +19,7 @@ export function formatStatus(ci) {
     `code-intel index built ${ci.builtAt.toISOString()} in ${s.ms} ms (${s.parsedThisBuild} files re-parsed)`,
     `frontend files: ${s.frontendFiles}   rust files: ${s.rustFiles}`,
     `symbols: ${s.symbols}   references: ${s.references}`,
-    `tauri commands defined: ${s.commands}   registered in generate_handler!: ${s.registered}`,
+    `tauri commands defined: ${s.commands}   registered (generate_handler!/collect_commands!): ${s.registered}`,
   ];
   if (s.parseErrors.length) {
     lines.push(`parse errors (${s.parseErrors.length}): these files are NOT indexed`);

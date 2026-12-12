@@ -207,7 +207,8 @@ export function extractRustFile(root, file, srcRoot) {
     });
   }
 
-  const hm = /generate_handler!\s*\[/.exec(masked);
+  // tauri::generate_handler![...] or, with tauri-specta, collect_commands![...]
+  const hm = /\b(?:generate_handler|collect_commands)!\s*\[/.exec(masked);
   if (hm) {
     const open = masked.indexOf('[', hm.index);
     const close = matchClose(masked, open, '[', ']');
