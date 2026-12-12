@@ -1,7 +1,17 @@
 # TurboTalk — Session Status
 
-**Last updated:** 2026-07-29 (Fix intermittent media pause/resume race)
-**Current state:** Media pause/resume race fixed in source; installed-artifact playback proof is still pending.
+**Last updated:** 2026-12-12 (TASK-90 audit sweep on branch `audit-fixes`)
+**Current state:** Audit fixes A/C/D/E/F committed on `audit-fixes`; release bundle builds. Whisper self-contained build + Developer ID signing (TASK-90 B) and hands-on proof pending.
+
+## TASK-90 audit sweep (2026-12-12)
+
+Full audit recorded in `tasks/next/TASK-90-audit-sweep.md` (checklist with per-item proof). Fixed: paste no longer
+overwrites whole fields (AXValue fallback gone), clipboard restore delay 800 ms + transient pasteboard type, config is
+never replaced by defaults on parse error, atomic 0600 writes, transcript logging opt-in (Settings), emergency log
+capped, failed segments retried or marked `[transcription gap]` with a toast, stale pre-roll cleared, cancel no longer
+stalls, 10-minute auto-stop, single instance, dev builds use `com.turbotalk.dictation2.dev` + `turbotalk-dev` data dir
+(dev needs its own TCC grants and models), updater and ollama removed, cargo audit clean. Proof: cargo test 138/138,
+clippy 0, svelte-check 0, code-intel audit 0, `tauri build --bundles app` succeeds. Not yet proven hands-on (G3).
 
 ## Media pause/resume race (2026-07-29)
 

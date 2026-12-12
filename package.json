@@ -24,13 +24,13 @@
   "dependencies": {
     "@fontsource/geist": "^5.2.8",
     "@libre/ui": "file:./common-js",
-    "@tauri-apps/api": "^2",
-    "@tauri-apps/plugin-dialog": "^2"
+    "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-dialog": "^2.9.0"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^7",
     "@tailwindcss/vite": "^4",
-    "@tauri-apps/cli": "^2",
+    "@tauri-apps/cli": "^2.13.0",
     "svelte": "^5",
     "svelte-check": "^4.8.0",
     "tailwindcss": "^4",
