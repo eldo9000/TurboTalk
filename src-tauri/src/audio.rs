@@ -14,8 +14,7 @@
 //   after the swap.
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use parking_lot::Mutex;
-use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -62,8 +61,10 @@ const MIN_RECORDING_MS: u32 = 100;
 
 /// Mic warmth — how long the cpal input stream stays open after a recording
 /// ends. Trade-off:
-///   - warm  → next press skips CoreAudio cold-start (~200 ms) and pre-roll
-///     ring stays primed for leading-word capture;
+///   - warm  → next press skips CoreAudio cold-start (~200 ms) by resuming the
+///     paused stream (no pre-roll: the stream is paused while idle, so there
+///     is nothing to buffer — leading words rely on fast resume plus the
+///     overlay's "connecting" gate until the first callback lands);
 ///   - cold  → macOS immediately restores normal system audio routing
 ///     (YouTube/music stops sounding like a phone call).
 ///
@@ -80,19 +81,6 @@ fn idle_timeout_from_settings() -> Duration {
 /// and the watchdog only does an `Instant` compare and an atomic load
 /// when nothing is due.
 const WATCHDOG_TICK: Duration = Duration::from_secs(1);
-
-/// Pre-roll ring buffer length, in milliseconds. While the cpal
-/// stream is warm but the user hasn't pressed PTT yet, incoming samples
-/// are written into a fixed-size ring buffer. On PTT-down, the ring is
-/// drained into the per-recording `samples` buffer so the first ~300 ms
-/// of audio (including the leading phoneme of a word the user started
-/// before the key registered) is captured.
-///
-/// 300 ms is a deliberate compromise: long enough to catch most leading-
-/// word clip-offs (typical word length 150–400 ms), short enough that we
-/// don't accidentally include a prior cough or click. Hardcoded; no
-/// user-facing setting.
-const PREROLL_MS: u32 = 300;
 
 struct ActiveStream {
     _stream: cpal::Stream,
@@ -176,20 +164,6 @@ pub struct AudioCapture {
     /// Set by the feeder when the recording reached `MAX_RECORDING_SECS`.
     /// Edge-triggered via `max_duration_hit()`.
     max_duration_hit: Arc<AtomicBool>,
-    /// Pre-roll ring buffer. Filled by the cpal callback every
-    /// tick (regardless of `is_recording`); drained by `start()` on
-    /// PTT-down and prepended to `samples`. Holds raw native-rate,
-    /// native-channel samples — same format as `samples` mid-recording,
-    /// so no per-callback DSP is added. Bounded to `preroll_capacity`
-    /// samples (~300 ms at native rate × channels), so memory cost is
-    /// fixed and small (~115 KB at 48 kHz stereo f32).
-    preroll: Arc<Mutex<VecDeque<f32>>>,
-    /// Capacity in samples for the pre-roll ring. Set when the stream is
-    /// opened so the cpal callback can read it without taking the
-    /// `preroll` lock to size-check. Cleared (set to 0) when the warm
-    /// stream is closed so a stale capacity from the previous device's
-    /// rate/channels can never affect the next stream's ring.
-    preroll_capacity: Arc<AtomicUsize>,
     /// Reusable scratch buffer for i16/u16 sample-format callbacks.
     /// Pre-allocated and cleared (not reallocated) each callback so the
     /// audio thread never heap-allocates. f32 is the common path and
@@ -437,8 +411,6 @@ impl AudioCapture {
             feeder_stop: Arc::new(AtomicBool::new(false)),
             feeder_drops: Arc::new(AtomicU64::new(0)),
             max_duration_hit: Arc::new(AtomicBool::new(false)),
-            preroll: Arc::new(Mutex::new(VecDeque::new())),
-            preroll_capacity: Arc::new(AtomicUsize::new(0)),
             callback_scratch: Arc::new(Mutex::new(Vec::with_capacity(4096))),
         };
         capture.spawn_watchdog();
@@ -458,8 +430,6 @@ impl AudioCapture {
         let is_recording = self.is_recording.clone();
         let warm_stream = self.warm_stream.clone();
         let warm_device_name = self.warm_device_name.clone();
-        let preroll = self.preroll.clone();
-        let preroll_capacity = self.preroll_capacity.clone();
 
         let handle = std::thread::Builder::new()
             .name("turbotalk-audio-watchdog".into())
@@ -494,11 +464,6 @@ impl AudioCapture {
                 if stream_guard.is_some() {
                     *stream_guard = None;
                     *warm_device_name.lock() = None;
-                    // Clear stale pre-roll so the next stream
-                    // (potentially at a different rate / channels)
-                    // starts with an empty ring.
-                    preroll.lock().clear();
-                    preroll_capacity.store(0, Ordering::SeqCst);
                     tracing::info!("[audio] stream closed (idle timeout)");
                 }
                 *idle_close_at.lock() = None;
@@ -555,29 +520,14 @@ impl AudioCapture {
         let first = self.first_sample.clone();
 
         // Create the lock-free SPSC ring buffer for samples. The producer
-        // is shared via Arc<Mutex<Option<Producer>>> so that start() can
-        // push preroll data through it. The consumer is read by the feeder
-        // and stop().
+        // is shared via Arc<Mutex<Option<Producer>>>; the consumer is read by
+        // the feeder and stop().
         let (samples_producer, samples_consumer) = rtrb::RingBuffer::<f32>::new(RING_CAPACITY);
         *self.samples_producer.lock() = Some(samples_producer);
         *self.samples_consumer.lock() = Some(samples_consumer);
         // Clear the feeder's accumulation Vec from the previous life.
         self.samples_accum.lock().clear();
         let smp_producer = self.samples_producer.clone();
-
-        // Size and prepare the pre-roll ring for this stream's
-        // native rate / channels. Cleared (not just resized) because a
-        // device change between presses must not leak old-device samples
-        // into the new ring.
-        let preroll_cap = (PREROLL_MS as usize * sample_rate as usize * channels as usize) / 1000;
-        self.preroll_capacity.store(preroll_cap, Ordering::SeqCst);
-        {
-            let mut ring = self.preroll.lock();
-            ring.clear();
-            ring.reserve(preroll_cap);
-        }
-        let pre = self.preroll.clone();
-        let pre_cap = self.preroll_capacity.clone();
 
         // Error callback runs on cpal's audio thread. We *cannot* safely call
         // into Tauri (no AppHandle here) — so we set an atomic flag and let
@@ -615,31 +565,13 @@ impl AudioCapture {
         // in the callback. The streaming finalizer pulls samples via the
         // capture-feeder thread, never here.
         //
-        // Feed the pre-roll ring on every callback regardless
-        // of `is_recording`. Operations: lock → extend → trim front if
-        // over capacity → unlock. One short critical section, called
-        // per CoreAudio buffer (~10 ms). If profiling shows contention,
-        // swap for an SPSC ring (e.g. `rtrb`) — don't pre-optimize.
-        fn push_preroll(ring: &Mutex<VecDeque<f32>>, capacity: usize, data: &[f32]) {
-            if capacity == 0 {
-                return;
-            }
-            let mut g = ring.lock();
-            g.extend(data.iter().copied());
-            if g.len() > capacity {
-                let drop = g.len() - capacity;
-                g.drain(0..drop);
-            }
-        }
 
         let stream = match sample_format {
             cpal::SampleFormat::F32 => {
                 device.build_input_stream(
                     &config.into(),
                     move |data: &[f32], _: &_| {
-                        // CALLBACK-ALLOWED-OPS: pre-roll push, ring push, level.
-                        let cap = pre_cap.load(Ordering::Relaxed);
-                        push_preroll(&pre, cap, data);
+                        // CALLBACK-ALLOWED-OPS: ring push, level.
                         if rec.load(Ordering::Relaxed) {
                             // Lock-free push into the pre-allocated ring —
                             // no allocation, no realloc, no lock contention.
@@ -665,8 +597,6 @@ impl AudioCapture {
                         let mut floats = scratch.lock();
                         floats.clear();
                         floats.extend(data.iter().map(|&s| s as f32 / i16::MAX as f32));
-                        let cap = pre_cap.load(Ordering::Relaxed);
-                        push_preroll(&pre, cap, &floats);
                         if rec.load(Ordering::Relaxed) {
                             if let Some(p) = smp_i16.lock().as_mut() {
                                 let _ = p.push_partial_slice(&floats);
@@ -690,8 +620,6 @@ impl AudioCapture {
                         let mut floats = scratch.lock();
                         floats.clear();
                         floats.extend(data.iter().map(|&s| (s as f32 - 32768.0) / 32768.0));
-                        let cap = pre_cap.load(Ordering::Relaxed);
-                        push_preroll(&pre, cap, &floats);
                         if rec.load(Ordering::Relaxed) {
                             if let Some(p) = smp_u16.lock().as_mut() {
                                 let _ = p.push_partial_slice(&floats);
@@ -756,7 +684,7 @@ impl AudioCapture {
     pub fn start(&self) -> anyhow::Result<()> {
         // Discard any stale data still in the samples ring from the previous
         // recording. The feeder reads from the consumer; we need it empty so
-        // only new callback data (plus preroll below) enters this session.
+        // only new callback data enters this session.
         {
             let mut cg = self.samples_consumer.lock();
             if let Some(c) = cg.as_mut() {
@@ -776,10 +704,6 @@ impl AudioCapture {
         if device_was_lost {
             *self.warm_stream.lock() = None;
             *self.warm_device_name.lock() = None;
-            // Ring was sized for the (now-broken) old stream.
-            // Clear it; open_stream() will re-size on the next call.
-            self.preroll.lock().clear();
-            self.preroll_capacity.store(0, Ordering::SeqCst);
         }
         self.feeder_stop.store(false, Ordering::SeqCst);
         self.feeder_drops.store(0, Ordering::SeqCst);
@@ -814,12 +738,6 @@ impl AudioCapture {
                 if warm.is_some() {
                     *warm = None;
                     *warm_name = None;
-                    // Drop ring contents from the old device —
-                    // they may be at a different rate / channel layout
-                    // than the new stream. open_stream() below resizes
-                    // the ring for the new device.
-                    self.preroll.lock().clear();
-                    self.preroll_capacity.store(0, Ordering::SeqCst);
                     tracing::info!("[audio] stream closed (device change)");
                 }
                 let stream = self.open_stream(&want)?;
@@ -838,35 +756,8 @@ impl AudioCapture {
             rates
         };
 
-        // Drain the pre-roll ring into the samples ring so the first
-        // ~PREROLL_MS of audio (captured while the stream was warm but
-        // is_recording=false) is prepended to the recording.
-        // We hold the producer lock briefly to push preroll data; the
-        // callback is paused (stream.play() was just called and the
-        // first callback hasn't fired yet), so no contention.
-        let preroll: Vec<f32> = {
-            let mut ring = self.preroll.lock();
-            ring.drain(..).collect()
-        };
-        if !preroll.is_empty() {
-            let preroll_ms =
-                (preroll.len() as u64 * 1000 / (src_rate as u64 * src_channels as u64)) as u32;
-            let n = preroll.len();
-            if let Some(p) = self.samples_producer.lock().as_mut() {
-                let _ = p.push_partial_slice(&preroll);
-            }
-            tracing::info!(
-                "[audio] start: prepended {} samples of pre-roll ({} ms)",
-                n,
-                preroll_ms
-            );
-        } else {
-            tracing::info!("[audio] start: pre-roll ring empty (cold start)");
-        }
-
         // Flip recording before the feeder starts so callbacks append
-        // post-press samples. Preroll data was already pushed to the ring
-        // above; the feeder will read it first.
+        // post-press samples.
         self.is_recording.store(true, Ordering::SeqCst);
 
         // Spawn the streaming finalizer worker and the
@@ -1008,12 +899,9 @@ impl AudioCapture {
         if timeout.is_zero() {
             // OFF: drop the cpal stream immediately so macOS releases the
             // input session and system audio routing returns to normal.
-            // This also clears the pre-roll ring; the next press pays
-            // the cold-start latency on purpose.
+            // The next press pays the cold-start latency on purpose.
             *self.warm_stream.lock() = None;
             *self.warm_device_name.lock() = None;
-            self.preroll.lock().clear();
-            self.preroll_capacity.store(0, Ordering::SeqCst);
             *self.idle_close_at.lock() = None;
             tracing::info!("[audio] stream closed (mic warmth OFF)");
         } else {
@@ -1021,14 +909,12 @@ impl AudioCapture {
             // The callback's is_recording gate still keeps samples out of
             // the recording, but pausing the stream itself means CoreAudio
             // doesn't even invoke the callback — no wakeups, no mutex, no
-            // preroll accumulation.
+            // buffering. There is deliberately no pre-roll: nothing is captured
+            // while idle (mic indicator off), and the overlay's connecting gate
+            // covers the resume latency.
             if let Some(active) = self.warm_stream.lock().as_ref() {
                 let _ = active._stream.pause();
             }
-            // The stream is paused between dictations, so whatever is in the
-            // pre-roll ring is the tail of the recording that just ended.
-            // Drop it, or the next start() would prepend it.
-            self.preroll.lock().clear();
             *self.idle_close_at.lock() = Some(Instant::now() + timeout);
         }
     }
@@ -1076,8 +962,6 @@ impl AudioCapture {
         if device_lost || self.device_lost.load(Ordering::SeqCst) {
             *self.warm_stream.lock() = None;
             *self.warm_device_name.lock() = None;
-            self.preroll.lock().clear();
-            self.preroll_capacity.store(0, Ordering::SeqCst);
             tracing::info!("[audio] stream closed (device lost)");
         }
 
@@ -1132,7 +1016,6 @@ impl AudioCapture {
                     drop(streaming);
                     *self.segment_rx.lock() = None;
                     self.samples_accum.lock().clear();
-                    self.preroll.lock().clear();
                     return Ok(StopOutcome::Discard(DiscardReason::NoStream));
                 }
             }
@@ -1536,62 +1419,6 @@ mod tests {
         assert_eq!(min_samples, 1600);
     }
 
-    /// Pushing more samples than capacity into the pre-roll ring
-    /// must keep length pinned at capacity and retain the *latest* values.
-    /// This mirrors the cpal callback's per-tick behavior: extend, then
-    /// drain the front if over capacity.
-    #[test]
-    fn preroll_ring_truncates_to_capacity() {
-        const CAP: usize = 300;
-        let ring: Mutex<VecDeque<f32>> = Mutex::new(VecDeque::with_capacity(CAP));
-
-        // Simulate 10 cpal callbacks of 100 samples each → 1000 total.
-        // Each sample's value encodes its global index so we can verify
-        // the kept window is the *latest* 300.
-        for chunk in 0..10 {
-            let data: Vec<f32> = (0..100).map(|i| (chunk * 100 + i) as f32).collect();
-            let mut g = ring.lock();
-            g.extend(data.iter().copied());
-            if g.len() > CAP {
-                let drop = g.len() - CAP;
-                g.drain(0..drop);
-            }
-        }
-
-        let g = ring.lock();
-        assert_eq!(g.len(), CAP, "ring length must be pinned at capacity");
-        // Latest 300 samples have indices 700..1000.
-        assert_eq!(g.front().copied(), Some(700.0));
-        assert_eq!(g.back().copied(), Some(999.0));
-        for (i, &v) in g.iter().enumerate() {
-            assert_eq!(v, (700 + i) as f32, "expected latest-window contents");
-        }
-    }
-
-    /// A partially-filled ring (under capacity) must be returned
-    /// in full on drain — represents the cold-start case where the user
-    /// presses PTT before the warm stream has run for PREROLL_MS.
-    #[test]
-    fn preroll_ring_underfilled_drains_all() {
-        const CAP: usize = 300;
-        let ring: Mutex<VecDeque<f32>> = Mutex::new(VecDeque::with_capacity(CAP));
-
-        // 50 samples total — well under capacity.
-        let data: Vec<f32> = (0..50).map(|i| i as f32).collect();
-        {
-            let mut g = ring.lock();
-            g.extend(data.iter().copied());
-            if g.len() > CAP {
-                let drop = g.len() - CAP;
-                g.drain(0..drop);
-            }
-        }
-
-        let drained: Vec<f32> = ring.lock().drain(..).collect();
-        assert_eq!(drained, data);
-        assert!(ring.lock().is_empty(), "ring must be empty after drain");
-    }
-
     /// Buffer already louder than target (peak 0.95) must pass through unchanged.
     #[test]
     fn peak_normalize_leaves_loud_buffer_alone() {
@@ -1604,20 +1431,6 @@ mod tests {
             (peak - 0.95).abs() < f32::EPSILON,
             "peak should remain 0.95, got {}",
             peak
-        );
-    }
-
-    /// D2: the pre-roll ring must not survive stop()/cancel(); otherwise the
-    /// tail of the previous dictation is prepended to the next one.
-    #[test]
-    fn preroll_cleared_when_stream_armed_for_idle() {
-        let cap = AudioCapture::new().expect("AudioCapture::new");
-        cap.preroll.lock().extend([0.1f32; 64]);
-        assert!(!cap.preroll.lock().is_empty());
-        cap.arm_or_close_warm_stream();
-        assert!(
-            cap.preroll.lock().is_empty(),
-            "pre-roll must be cleared after stop/cancel"
         );
     }
 
