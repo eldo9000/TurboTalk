@@ -94,43 +94,187 @@ enum Spacing {
 
 const PUNCT_RULES: &[PunctRule] = &[
     // ── Multi-word rules first (longest match) ──
-    PunctRule { phrase: &["exclamation", "mark"], symbol: "!", spacing: Spacing::RightAttach },
-    PunctRule { phrase: &["exclamation", "point"], symbol: "!", spacing: Spacing::RightAttach },
-    PunctRule { phrase: &["question", "mark"],    symbol: "?", spacing: Spacing::RightAttach },
-    PunctRule { phrase: &["open", "paren"],       symbol: "(", spacing: Spacing::LeftAttach },
-    PunctRule { phrase: &["close", "paren"],      symbol: ")", spacing: Spacing::RightAttach },
-    PunctRule { phrase: &["open", "bracket"],     symbol: "[", spacing: Spacing::LeftAttach },
-    PunctRule { phrase: &["close", "bracket"],    symbol: "]", spacing: Spacing::RightAttach },
-    PunctRule { phrase: &["open", "brace"],       symbol: "{", spacing: Spacing::LeftAttach },
-    PunctRule { phrase: &["close", "brace"],      symbol: "}", spacing: Spacing::RightAttach },
-    PunctRule { phrase: &["dollar", "sign"],      symbol: "$", spacing: Spacing::Both },
-    PunctRule { phrase: &["at", "sign"],          symbol: "@", spacing: Spacing::NoSpace },
-    PunctRule { phrase: &["dot", "dot", "dot"],   symbol: "...", spacing: Spacing::RightAttach },
-    PunctRule { phrase: &["forward", "slash"],    symbol: "/", spacing: Spacing::NoSpace },
+    PunctRule {
+        phrase: &["exclamation", "mark"],
+        symbol: "!",
+        spacing: Spacing::RightAttach,
+    },
+    PunctRule {
+        phrase: &["exclamation", "point"],
+        symbol: "!",
+        spacing: Spacing::RightAttach,
+    },
+    PunctRule {
+        phrase: &["question", "mark"],
+        symbol: "?",
+        spacing: Spacing::RightAttach,
+    },
+    PunctRule {
+        phrase: &["open", "paren"],
+        symbol: "(",
+        spacing: Spacing::LeftAttach,
+    },
+    PunctRule {
+        phrase: &["close", "paren"],
+        symbol: ")",
+        spacing: Spacing::RightAttach,
+    },
+    PunctRule {
+        phrase: &["open", "bracket"],
+        symbol: "[",
+        spacing: Spacing::LeftAttach,
+    },
+    PunctRule {
+        phrase: &["close", "bracket"],
+        symbol: "]",
+        spacing: Spacing::RightAttach,
+    },
+    PunctRule {
+        phrase: &["open", "brace"],
+        symbol: "{",
+        spacing: Spacing::LeftAttach,
+    },
+    PunctRule {
+        phrase: &["close", "brace"],
+        symbol: "}",
+        spacing: Spacing::RightAttach,
+    },
+    PunctRule {
+        phrase: &["dollar", "sign"],
+        symbol: "$",
+        spacing: Spacing::Both,
+    },
+    PunctRule {
+        phrase: &["at", "sign"],
+        symbol: "@",
+        spacing: Spacing::NoSpace,
+    },
+    PunctRule {
+        phrase: &["dot", "dot", "dot"],
+        symbol: "...",
+        spacing: Spacing::RightAttach,
+    },
+    PunctRule {
+        phrase: &["forward", "slash"],
+        symbol: "/",
+        spacing: Spacing::NoSpace,
+    },
     // ── Single-word rules ──
-    PunctRule { phrase: &["period"],     symbol: ".", spacing: Spacing::RightAttach },
-    PunctRule { phrase: &["dot"],        symbol: ".", spacing: Spacing::RightAttach },
-    PunctRule { phrase: &["comma"],      symbol: ",", spacing: Spacing::RightAttach },
-    PunctRule { phrase: &["colon"],      symbol: ":", spacing: Spacing::RightAttach },
-    PunctRule { phrase: &["semicolon"],  symbol: ";", spacing: Spacing::RightAttach },
-    PunctRule { phrase: &["slash"],      symbol: "/", spacing: Spacing::NoSpace },
-    PunctRule { phrase: &["backslash"],  symbol: "\\", spacing: Spacing::NoSpace },
-    PunctRule { phrase: &["dash"],       symbol: "-", spacing: Spacing::NoSpace },
-    PunctRule { phrase: &["hyphen"],     symbol: "-", spacing: Spacing::NoSpace },
-    PunctRule { phrase: &["underscore"], symbol: "_", spacing: Spacing::NoSpace },
-    PunctRule { phrase: &["star"],       symbol: "*", spacing: Spacing::Both },
-    PunctRule { phrase: &["asterisk"],   symbol: "*", spacing: Spacing::Both },
-    PunctRule { phrase: &["ampersand"],  symbol: "&", spacing: Spacing::Both },
-    PunctRule { phrase: &["percent"],    symbol: "%", spacing: Spacing::Both },
-    PunctRule { phrase: &["hash"],       symbol: "#", spacing: Spacing::NoSpace },
-    PunctRule { phrase: &["pound"],      symbol: "#", spacing: Spacing::NoSpace },
-    PunctRule { phrase: &["tilde"],      symbol: "~", spacing: Spacing::NoSpace },
-    PunctRule { phrase: &["caret"],      symbol: "^", spacing: Spacing::NoSpace },
-    PunctRule { phrase: &["backtick"],   symbol: "`", spacing: Spacing::NoSpace },
-    PunctRule { phrase: &["pipe"],       symbol: "|", spacing: Spacing::Both },
-    PunctRule { phrase: &["ellipsis"],   symbol: "...", spacing: Spacing::RightAttach },
-    PunctRule { phrase: &["plus"],       symbol: "+", spacing: Spacing::Both },
-    PunctRule { phrase: &["equal"],      symbol: "=", spacing: Spacing::Both },
+    PunctRule {
+        phrase: &["period"],
+        symbol: ".",
+        spacing: Spacing::RightAttach,
+    },
+    PunctRule {
+        phrase: &["dot"],
+        symbol: ".",
+        spacing: Spacing::RightAttach,
+    },
+    PunctRule {
+        phrase: &["comma"],
+        symbol: ",",
+        spacing: Spacing::RightAttach,
+    },
+    PunctRule {
+        phrase: &["colon"],
+        symbol: ":",
+        spacing: Spacing::RightAttach,
+    },
+    PunctRule {
+        phrase: &["semicolon"],
+        symbol: ";",
+        spacing: Spacing::RightAttach,
+    },
+    PunctRule {
+        phrase: &["slash"],
+        symbol: "/",
+        spacing: Spacing::NoSpace,
+    },
+    PunctRule {
+        phrase: &["backslash"],
+        symbol: "\\",
+        spacing: Spacing::NoSpace,
+    },
+    PunctRule {
+        phrase: &["dash"],
+        symbol: "-",
+        spacing: Spacing::NoSpace,
+    },
+    PunctRule {
+        phrase: &["hyphen"],
+        symbol: "-",
+        spacing: Spacing::NoSpace,
+    },
+    PunctRule {
+        phrase: &["underscore"],
+        symbol: "_",
+        spacing: Spacing::NoSpace,
+    },
+    PunctRule {
+        phrase: &["star"],
+        symbol: "*",
+        spacing: Spacing::Both,
+    },
+    PunctRule {
+        phrase: &["asterisk"],
+        symbol: "*",
+        spacing: Spacing::Both,
+    },
+    PunctRule {
+        phrase: &["ampersand"],
+        symbol: "&",
+        spacing: Spacing::Both,
+    },
+    PunctRule {
+        phrase: &["percent"],
+        symbol: "%",
+        spacing: Spacing::Both,
+    },
+    PunctRule {
+        phrase: &["hash"],
+        symbol: "#",
+        spacing: Spacing::NoSpace,
+    },
+    PunctRule {
+        phrase: &["pound"],
+        symbol: "#",
+        spacing: Spacing::NoSpace,
+    },
+    PunctRule {
+        phrase: &["tilde"],
+        symbol: "~",
+        spacing: Spacing::NoSpace,
+    },
+    PunctRule {
+        phrase: &["caret"],
+        symbol: "^",
+        spacing: Spacing::NoSpace,
+    },
+    PunctRule {
+        phrase: &["backtick"],
+        symbol: "`",
+        spacing: Spacing::NoSpace,
+    },
+    PunctRule {
+        phrase: &["pipe"],
+        symbol: "|",
+        spacing: Spacing::Both,
+    },
+    PunctRule {
+        phrase: &["ellipsis"],
+        symbol: "...",
+        spacing: Spacing::RightAttach,
+    },
+    PunctRule {
+        phrase: &["plus"],
+        symbol: "+",
+        spacing: Spacing::Both,
+    },
+    PunctRule {
+        phrase: &["equal"],
+        symbol: "=",
+        spacing: Spacing::Both,
+    },
 ];
 
 fn apply_spoken_punctuation(text: &str, prefix_word: &str) -> String {
@@ -213,9 +357,7 @@ fn apply_spoken_punctuation(text: &str, prefix_word: &str) -> String {
 //   "forward slash home" → "/home"
 //   "at sign bob"  → "@bob"
 
-const LEADIN_WORDS: &[&str] = &[
-    "run", "open", "type", "send", "choose", "execute", "enter",
-];
+const LEADIN_WORDS: &[&str] = &["run", "open", "type", "send", "choose", "execute", "enter"];
 
 fn apply_literal_formatting(text: &str) -> String {
     let text = apply_slash_formatting(text);
@@ -228,7 +370,9 @@ fn apply_slash_formatting(text: &str) -> String {
     let mut i = 0;
     while i < words.len() {
         // Detect "/ commandname" (slash as word)
-        if (words[i] == "/" || words[i].eq_ignore_ascii_case("slash") || words[i].eq_ignore_ascii_case("forward"))
+        if (words[i] == "/"
+            || words[i].eq_ignore_ascii_case("slash")
+            || words[i].eq_ignore_ascii_case("forward"))
             && i + 1 < words.len()
             && words[i + 1].len() >= 2
         {
@@ -245,7 +389,14 @@ fn apply_slash_formatting(text: &str) -> String {
             let target = words[target_idx];
             // Only convert if preceded by a lead-in word or at sentence start
             let should_convert = out.is_empty()
-                || LEADIN_WORDS.contains(&out.last().map(|s| s.as_str()).unwrap_or("").trim_end_matches(|c: char| !c.is_alphabetic()).to_lowercase().as_str());
+                || LEADIN_WORDS.contains(
+                    &out.last()
+                        .map(|s| s.as_str())
+                        .unwrap_or("")
+                        .trim_end_matches(|c: char| !c.is_alphabetic())
+                        .to_lowercase()
+                        .as_str(),
+                );
 
             if should_convert {
                 // Check the target doesn't look like a normal word
@@ -303,11 +454,23 @@ fn baseline_cleanup(text: &str, opts: &FormatOptions) -> String {
     if text.is_empty() {
         return String::new();
     }
-    let s = if opts.strip_artifacts { strip_whisper_artifacts(text) } else { text.to_string() };
-    let s = if opts.strip_fillers { strip_filler_words(&s) } else { s };
+    let s = if opts.strip_artifacts {
+        strip_whisper_artifacts(text)
+    } else {
+        text.to_string()
+    };
+    let s = if opts.strip_fillers {
+        strip_filler_words(&s)
+    } else {
+        s
+    };
     let s = collapse_repeated_words(&s);
     let s = collapse_repeated_single_chars(&s);
-    if opts.capitalize { capitalize_first(&s) } else { s }
+    if opts.capitalize {
+        capitalize_first(&s)
+    } else {
+        s
+    }
 }
 
 fn strip_whisper_artifacts(text: &str) -> String {
@@ -460,10 +623,7 @@ mod tests {
 
     #[test]
     fn slash_command() {
-        assert_eq!(
-            apply_slash_formatting("run slash deploy"),
-            "run /deploy"
-        );
+        assert_eq!(apply_slash_formatting("run slash deploy"), "run /deploy");
     }
 
     #[test]
@@ -505,30 +665,18 @@ mod tests {
 
     #[test]
     fn strip_trailing_dots() {
-        assert_eq!(
-            strip_whisper_artifacts("hello world ."),
-            "hello world"
-        );
-        assert_eq!(
-            strip_whisper_artifacts("hello world..."),
-            "hello world"
-        );
+        assert_eq!(strip_whisper_artifacts("hello world ."), "hello world");
+        assert_eq!(strip_whisper_artifacts("hello world..."), "hello world");
     }
 
     #[test]
     fn strip_fillers() {
-        assert_eq!(
-            strip_filler_words("um hello uh world"),
-            "hello world"
-        );
+        assert_eq!(strip_filler_words("um hello uh world"), "hello world");
     }
 
     #[test]
     fn stutter_collapse() {
-        assert_eq!(
-            collapse_repeated_single_chars("f f f f fix it"),
-            "fix it"
-        );
+        assert_eq!(collapse_repeated_single_chars("f f f f fix it"), "fix it");
         assert_eq!(
             collapse_repeated_words("in in in in in the house"),
             "in the house"

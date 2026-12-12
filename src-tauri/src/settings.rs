@@ -796,9 +796,7 @@ pub fn load_detailed() -> LoadConfigResult {
         Err(e) => {
             return LoadConfigResult {
                 config: Config::default(),
-                parse_error: Some(format!(
-                    "config.toml could not be read; defaults used: {e}"
-                )),
+                parse_error: Some(format!("config.toml could not be read; defaults used: {e}")),
             };
         }
     };
@@ -826,7 +824,10 @@ pub fn load_detailed() -> LoadConfigResult {
 
     // Keep a copy of the file we could not parse before anything can replace it.
     if let Some(backup) = backup_bad_config_at(&path) {
-        tracing::warn!("[settings] unparseable config backed up to {}", backup.display());
+        tracing::warn!(
+            "[settings] unparseable config backed up to {}",
+            backup.display()
+        );
     }
 
     // Recovery attempt: parse as a generic table, replace the cleanup section
@@ -1349,13 +1350,19 @@ mod tests {
         let path = dir.path().join("config.toml");
         std::fs::write(&path, "hotkey = [[[ not toml").unwrap();
         let backup = backup_bad_config_at(&path).expect("backup");
-        assert_eq!(std::fs::read_to_string(backup).unwrap(), "hotkey = [[[ not toml");
+        assert_eq!(
+            std::fs::read_to_string(backup).unwrap(),
+            "hotkey = [[[ not toml"
+        );
         let bad = LoadConfigResult {
             config: Config::default(),
             parse_error: Some("x".into()),
         };
         assert!(!should_persist_after_load(&bad));
-        let ok = LoadConfigResult { config: Config::default(), parse_error: None };
+        let ok = LoadConfigResult {
+            config: Config::default(),
+            parse_error: None,
+        };
         assert!(should_persist_after_load(&ok));
     }
 
@@ -1369,7 +1376,11 @@ mod tests {
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
-        assert_eq!(names, vec!["cfg.toml".to_string()], "no temp files left behind");
+        assert_eq!(
+            names,
+            vec!["cfg.toml".to_string()],
+            "no temp files left behind"
+        );
     }
 
     #[test]

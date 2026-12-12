@@ -258,11 +258,7 @@ pub(crate) mod common {
     /// Suppression (`SUPPRESS_PTT_UP_COUNT`) is NOT armed here — the
     /// controller (HoldController vs ToggleController) handles that before
     /// calling this function.
-    pub(super) fn arm_hold_cancel(
-        recorder: &Arc<Recorder>,
-        tray_icon: &TrayIcon,
-        app: &AppHandle,
-    ) {
+    pub(super) fn arm_hold_cancel(recorder: &Arc<Recorder>, tray_icon: &TrayIcon, app: &AppHandle) {
         let gen = HOLD_CANCEL_GEN.fetch_add(1, Ordering::AcqRel) + 1;
         HOLD_CANCEL_KEY_DOWN.store(true, Ordering::Release);
         let rec = recorder.clone();
@@ -326,10 +322,7 @@ pub(crate) mod common {
             // next PTT press doesn't sit on the yellow tile waiting for a server
             // that nobody restarted.
             if !crate::transcribe::is_ready() {
-                crate::transcribe::prewarm(
-                    (*crate::settings::load()).clone(),
-                    app.clone(),
-                );
+                crate::transcribe::prewarm((*crate::settings::load()).clone(), app.clone());
             }
         });
     }
@@ -402,147 +395,199 @@ pub(crate) mod common {
             let _ = app;
             let cfg = crate::settings::load();
             let (enabled, _sound) = match event {
-            // Sound choices are deliberate: short and "soft" by design, and
-            // distinct enough that the five events are recognizable by ear.
-            //   Pop    — quick percussive "go" for recording start
-            //   Morse  — two-blip "thinking" pattern while transcribing
-            //   Bottle — gentle glass clink at paste time
-            //   Tink   — softest of the system sounds, paired with cancel
-            //   Basso  — low, obvious beep for errors / filtered dictation
-            ChimeEvent::Start => (cfg.sound_on_start, "/System/Library/Sounds/Pop.aiff"),
-            ChimeEvent::Finish => (cfg.sound_on_finish, "/System/Library/Sounds/Bottle.aiff"),
-            ChimeEvent::Cancel => (cfg.sound_on_cancel, "/System/Library/Sounds/Tink.aiff"),
-            ChimeEvent::Error => (cfg.sound_on_error, "/System/Library/Sounds/Basso.aiff"),
-        };
-        if !enabled {
-            return;
-        }
-        #[cfg(target_os = "windows")]
-        {
-            use std::f32::consts::PI;
-            use std::sync::OnceLock;
-
-            const SAMPLE_RATE: u32 = 44100;
-
-            #[link(name = "winmm")]
-            extern "system" {
-                fn PlaySoundW(
-                    pszSound: *const std::ffi::c_void,
-                    hmod: *mut std::ffi::c_void,
-                    fdwSound: u32,
-                );
+                // Sound choices are deliberate: short and "soft" by design, and
+                // distinct enough that the five events are recognizable by ear.
+                //   Pop    — quick percussive "go" for recording start
+                //   Morse  — two-blip "thinking" pattern while transcribing
+                //   Bottle — gentle glass clink at paste time
+                //   Tink   — softest of the system sounds, paired with cancel
+                //   Basso  — low, obvious beep for errors / filtered dictation
+                ChimeEvent::Start => (cfg.sound_on_start, "/System/Library/Sounds/Pop.aiff"),
+                ChimeEvent::Finish => (cfg.sound_on_finish, "/System/Library/Sounds/Bottle.aiff"),
+                ChimeEvent::Cancel => (cfg.sound_on_cancel, "/System/Library/Sounds/Tink.aiff"),
+                ChimeEvent::Error => (cfg.sound_on_error, "/System/Library/Sounds/Basso.aiff"),
+            };
+            if !enabled {
+                return;
             }
-            const SND_ASYNC: u32 = 0x0001;
-            const SND_MEMORY: u32 = 0x0004;
-            const SND_NODEFAULT: u32 = 0x0002;
+            #[cfg(target_os = "windows")]
+            {
+                use std::f32::consts::PI;
+                use std::sync::OnceLock;
 
-            /// A single oscillator: fixed or sweeping frequency.
-            struct Partial {
-                freq_start: f32,
-                freq_end: f32,
-                amp: f32,
-            }
+                const SAMPLE_RATE: u32 = 44100;
 
-            fn make_wav(duration_secs: f32, attack_secs: f32, partials: &[Partial]) -> Vec<u8> {
-                let num_samples = (SAMPLE_RATE as f32 * duration_secs) as usize;
-                let data_size = num_samples as u32 * 2;
-                let file_size = 36 + data_size;
+                #[link(name = "winmm")]
+                extern "system" {
+                    fn PlaySoundW(
+                        pszSound: *const std::ffi::c_void,
+                        hmod: *mut std::ffi::c_void,
+                        fdwSound: u32,
+                    );
+                }
+                const SND_ASYNC: u32 = 0x0001;
+                const SND_MEMORY: u32 = 0x0004;
+                const SND_NODEFAULT: u32 = 0x0002;
 
-                let mut wav = Vec::with_capacity(44 + data_size as usize);
-                wav.extend(b"RIFF");
-                wav.extend(&file_size.to_le_bytes());
-                wav.extend(b"WAVE");
-                wav.extend(b"fmt ");
-                wav.extend(&16u32.to_le_bytes());
-                wav.extend(&1u16.to_le_bytes());
-                wav.extend(&1u16.to_le_bytes());
-                wav.extend(&SAMPLE_RATE.to_le_bytes());
-                wav.extend(&(SAMPLE_RATE * 2).to_le_bytes());
-                wav.extend(&2u16.to_le_bytes());
-                wav.extend(&16u16.to_le_bytes());
-                wav.extend(b"data");
-                wav.extend(&data_size.to_le_bytes());
+                /// A single oscillator: fixed or sweeping frequency.
+                struct Partial {
+                    freq_start: f32,
+                    freq_end: f32,
+                    amp: f32,
+                }
 
-                let decay_start = attack_secs / duration_secs;
-                for i in 0..num_samples {
-                    let t = i as f32 / SAMPLE_RATE as f32;
-                    let pos = t / duration_secs;
-                    let envelope = if pos < decay_start {
-                        pos / decay_start
-                    } else {
-                        (-4.0 * (pos - decay_start) / (1.0 - decay_start)).exp()
-                    };
-                    let mut sample = 0.0;
-                    for p in partials {
-                        let freq = p.freq_start + (p.freq_end - p.freq_start) * pos;
-                        sample += (2.0 * PI * freq * t).sin() * p.amp;
+                fn make_wav(duration_secs: f32, attack_secs: f32, partials: &[Partial]) -> Vec<u8> {
+                    let num_samples = (SAMPLE_RATE as f32 * duration_secs) as usize;
+                    let data_size = num_samples as u32 * 2;
+                    let file_size = 36 + data_size;
+
+                    let mut wav = Vec::with_capacity(44 + data_size as usize);
+                    wav.extend(b"RIFF");
+                    wav.extend(&file_size.to_le_bytes());
+                    wav.extend(b"WAVE");
+                    wav.extend(b"fmt ");
+                    wav.extend(&16u32.to_le_bytes());
+                    wav.extend(&1u16.to_le_bytes());
+                    wav.extend(&1u16.to_le_bytes());
+                    wav.extend(&SAMPLE_RATE.to_le_bytes());
+                    wav.extend(&(SAMPLE_RATE * 2).to_le_bytes());
+                    wav.extend(&2u16.to_le_bytes());
+                    wav.extend(&16u16.to_le_bytes());
+                    wav.extend(b"data");
+                    wav.extend(&data_size.to_le_bytes());
+
+                    let decay_start = attack_secs / duration_secs;
+                    for i in 0..num_samples {
+                        let t = i as f32 / SAMPLE_RATE as f32;
+                        let pos = t / duration_secs;
+                        let envelope = if pos < decay_start {
+                            pos / decay_start
+                        } else {
+                            (-4.0 * (pos - decay_start) / (1.0 - decay_start)).exp()
+                        };
+                        let mut sample = 0.0;
+                        for p in partials {
+                            let freq = p.freq_start + (p.freq_end - p.freq_start) * pos;
+                            sample += (2.0 * PI * freq * t).sin() * p.amp;
+                        }
+                        sample = (sample * envelope).clamp(-1.0, 1.0);
+                        wav.extend(&((sample * i16::MAX as f32) as i16).to_le_bytes());
                     }
-                    sample = (sample * envelope).clamp(-1.0, 1.0);
-                    wav.extend(&((sample * i16::MAX as f32) as i16).to_le_bytes());
+                    wav
                 }
-                wav
-            }
 
-            fn get_wav(event: ChimeEvent) -> &'static [u8] {
-                static POP: OnceLock<Vec<u8>> = OnceLock::new();
-                static BOTTLE: OnceLock<Vec<u8>> = OnceLock::new();
-                static TINK: OnceLock<Vec<u8>> = OnceLock::new();
-                static BASSO: OnceLock<Vec<u8>> = OnceLock::new();
-                match event {
-                    // Pop — quick percussive click, mostly broad-spectrum transient.
-                    // Short sine burst at ~700Hz with fast attack and sharp decay mimics
-                    // the macOS "Pop" system sound (like a cork or finger snap).
-                    ChimeEvent::Start => POP.get_or_init(|| {
-                        make_wav(0.04, 0.001, &[
-                            Partial { freq_start: 700.0, freq_end: 700.0, amp: 1.0 },
-                            Partial { freq_start: 1400.0, freq_end: 1400.0, amp: 0.25 },
-                        ])
-                    }),
-                    // Bottle — gentle glass clink. Uses inharmonic partials with
-                    // faster high-frequency decay (higher partials have lower amp)
-                    // to mimic the macOS "Bottle" system sound.
-                    ChimeEvent::Finish => BOTTLE.get_or_init(|| {
-                        make_wav(0.18, 0.002, &[
-                            Partial { freq_start: 1100.0, freq_end: 1100.0, amp: 1.0 },
-                            Partial { freq_start: 1870.0, freq_end: 1870.0, amp: 0.3 },
-                            Partial { freq_start: 3080.0, freq_end: 3080.0, amp: 0.08 },
-                        ])
-                    }),
-                    // Tink — very soft, delicate high chime. The macOS "Tink" is
-                    // the quietest and most delicate of the four.
-                    ChimeEvent::Cancel => TINK.get_or_init(|| {
-                        make_wav(0.07, 0.002, &[
-                            Partial { freq_start: 2200.0, freq_end: 2200.0, amp: 1.0 },
-                            Partial { freq_start: 4400.0, freq_end: 4400.0, amp: 0.15 },
-                        ])
-                    }),
-                    // Basso — low descending bass note. Sweeps from ~200Hz down to
-                    // ~110Hz with a harmonic at 2x, mimicking the macOS "Basso"
-                    // cartoon-like descending tone.
-                    ChimeEvent::Error => BASSO.get_or_init(|| {
-                        make_wav(0.35, 0.005, &[
-                            Partial { freq_start: 200.0, freq_end: 110.0, amp: 1.0 },
-                            Partial { freq_start: 400.0, freq_end: 220.0, amp: 0.25 },
-                        ])
-                    }),
+                fn get_wav(event: ChimeEvent) -> &'static [u8] {
+                    static POP: OnceLock<Vec<u8>> = OnceLock::new();
+                    static BOTTLE: OnceLock<Vec<u8>> = OnceLock::new();
+                    static TINK: OnceLock<Vec<u8>> = OnceLock::new();
+                    static BASSO: OnceLock<Vec<u8>> = OnceLock::new();
+                    match event {
+                        // Pop — quick percussive click, mostly broad-spectrum transient.
+                        // Short sine burst at ~700Hz with fast attack and sharp decay mimics
+                        // the macOS "Pop" system sound (like a cork or finger snap).
+                        ChimeEvent::Start => POP.get_or_init(|| {
+                            make_wav(
+                                0.04,
+                                0.001,
+                                &[
+                                    Partial {
+                                        freq_start: 700.0,
+                                        freq_end: 700.0,
+                                        amp: 1.0,
+                                    },
+                                    Partial {
+                                        freq_start: 1400.0,
+                                        freq_end: 1400.0,
+                                        amp: 0.25,
+                                    },
+                                ],
+                            )
+                        }),
+                        // Bottle — gentle glass clink. Uses inharmonic partials with
+                        // faster high-frequency decay (higher partials have lower amp)
+                        // to mimic the macOS "Bottle" system sound.
+                        ChimeEvent::Finish => BOTTLE.get_or_init(|| {
+                            make_wav(
+                                0.18,
+                                0.002,
+                                &[
+                                    Partial {
+                                        freq_start: 1100.0,
+                                        freq_end: 1100.0,
+                                        amp: 1.0,
+                                    },
+                                    Partial {
+                                        freq_start: 1870.0,
+                                        freq_end: 1870.0,
+                                        amp: 0.3,
+                                    },
+                                    Partial {
+                                        freq_start: 3080.0,
+                                        freq_end: 3080.0,
+                                        amp: 0.08,
+                                    },
+                                ],
+                            )
+                        }),
+                        // Tink — very soft, delicate high chime. The macOS "Tink" is
+                        // the quietest and most delicate of the four.
+                        ChimeEvent::Cancel => TINK.get_or_init(|| {
+                            make_wav(
+                                0.07,
+                                0.002,
+                                &[
+                                    Partial {
+                                        freq_start: 2200.0,
+                                        freq_end: 2200.0,
+                                        amp: 1.0,
+                                    },
+                                    Partial {
+                                        freq_start: 4400.0,
+                                        freq_end: 4400.0,
+                                        amp: 0.15,
+                                    },
+                                ],
+                            )
+                        }),
+                        // Basso — low descending bass note. Sweeps from ~200Hz down to
+                        // ~110Hz with a harmonic at 2x, mimicking the macOS "Basso"
+                        // cartoon-like descending tone.
+                        ChimeEvent::Error => BASSO.get_or_init(|| {
+                            make_wav(
+                                0.35,
+                                0.005,
+                                &[
+                                    Partial {
+                                        freq_start: 200.0,
+                                        freq_end: 110.0,
+                                        amp: 1.0,
+                                    },
+                                    Partial {
+                                        freq_start: 400.0,
+                                        freq_end: 220.0,
+                                        amp: 0.25,
+                                    },
+                                ],
+                            )
+                        }),
+                    }
                 }
-            }
 
-            let wav_data = get_wav(event);
-            unsafe {
-                PlaySoundW(
-                    wav_data.as_ptr() as *const std::ffi::c_void,
-                    std::ptr::null_mut(),
-                    SND_ASYNC | SND_MEMORY | SND_NODEFAULT,
-                );
+                let wav_data = get_wav(event);
+                unsafe {
+                    PlaySoundW(
+                        wav_data.as_ptr() as *const std::ffi::c_void,
+                        std::ptr::null_mut(),
+                        SND_ASYNC | SND_MEMORY | SND_NODEFAULT,
+                    );
+                }
+                tracing::info!("[chime] PlaySoundW ({:?})", event);
             }
-            tracing::info!("[chime] PlaySoundW ({:?})", event);
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+            {
+                let _ = (cfg, sound);
+            }
         }
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        {
-            let _ = (cfg, sound);
-        }
-    }
     }
 
     // All work that touches the audio pipeline must run off the listener thread.
@@ -648,11 +693,10 @@ pub(crate) mod common {
                     return;
                 }
 
-                crate::transcribe::prewarm(
-                    (*crate::settings::load()).clone(),
-                    app.clone(),
+                crate::transcribe::prewarm((*crate::settings::load()).clone(), app.clone());
+                crate::diagnostic_log::emergency_trace(
+                    "[ptt_down] prewarm started; emit ptt-armed",
                 );
-                crate::diagnostic_log::emergency_trace("[ptt_down] prewarm started; emit ptt-armed");
 
                 // Position the overlay before the frontend event so it doesn't
                 // flash at a stale startup location.
@@ -704,11 +748,11 @@ pub(crate) mod common {
                         ready,
                         crate::transcribe::prewarm_failed()
                     ));
-                tracing::warn!("[hotkey] arm timed out waiting for whisper-server");
-                emit_critical(
+                    tracing::warn!("[hotkey] arm timed out waiting for whisper-server");
+                    emit_critical(
                         &app,
-                    "ptt-arm-failed",
-                    "Dictation model didn't load in time.".to_string(),
+                        "ptt-arm-failed",
+                        "Dictation model didn't load in time.".to_string(),
                     );
                     return;
                 }
@@ -891,7 +935,7 @@ pub(crate) mod common {
         if call_finish_guarded {
             rec.finish_guarded();
         }
-        tray::set_tray_icon(&tray, TrayState::Idle);
+        tray::set_tray_icon(tray, TrayState::Idle);
         if let Some(job_id) = job_id_opt {
             emit_stage(app, job_id, "ready");
         }
@@ -969,6 +1013,14 @@ pub(crate) mod common {
             bail_out(rec, tray, app, job_id_opt, true);
             return;
         }
+        if final_text.contains(crate::transcribe::SEGMENT_GAP_MARKER) {
+            crate::emit_ui_error(
+                app,
+                "transcription-gap",
+                "Part of this dictation could not be transcribed; look for [transcription gap] in the pasted text.",
+                true,
+            );
+        }
         let paste_text = format!("{} ", final_text);
         crate::diagnostic_log::emergency_trace(format!(
             "[paste] start job_id={job_id_opt:?} chars={}",
@@ -976,9 +1028,7 @@ pub(crate) mod common {
         ));
         match crate::paste::paste(&paste_text, app) {
             Ok(true) => {
-                crate::diagnostic_log::emergency_trace(format!(
-                    "[paste] ok job_id={job_id_opt:?}"
-                ));
+                crate::diagnostic_log::emergency_trace(format!("[paste] ok job_id={job_id_opt:?}"));
                 session_metrics::record_paste_success();
                 session_metrics::record_dictation_completed();
                 play_chime(app, ChimeEvent::Finish);
@@ -1013,6 +1063,18 @@ pub(crate) mod common {
     }
 
     pub(super) fn ptt_up(recorder: &Arc<Recorder>, tray_icon: &TrayIcon, app: &AppHandle) {
+        ptt_up_impl(recorder, tray_icon, app, false);
+    }
+
+    /// Stop path shared by key release and the max-duration auto-stop.
+    /// `bypass_suppression` skips the cancel-cascade suppression check so an
+    /// internally triggered stop never consumes a slot meant for a real key-up.
+    pub(super) fn ptt_up_impl(
+        recorder: &Arc<Recorder>,
+        tray_icon: &TrayIcon,
+        app: &AppHandle,
+        bypass_suppression: bool,
+    ) {
         let rec = recorder.clone();
         let tray = tray_icon.clone();
         let app = app.clone();
@@ -1029,7 +1091,7 @@ pub(crate) mod common {
             // with the recorder already returned to Ready (or never started).
             // Drop on the floor so we don't fall into IllegalTransition and
             // arm CANCEL_PENDING for the next press.
-            if try_consume_ptt_up_suppression() {
+            if !bypass_suppression && try_consume_ptt_up_suppression() {
                 crate::diagnostic_log::emergency_trace("[ptt_up] suppressed");
                 return;
             }
@@ -1192,7 +1254,8 @@ pub(crate) mod common {
                                 .into_iter()
                                 .filter(|s| !s.is_empty())
                                 .collect();
-                            let assembled = crate::transcribe::strip_trailing_filler(&parts.join(" "));
+                            let assembled =
+                                crate::transcribe::strip_trailing_filler(&parts.join(" "));
                             let rejection = if assembled.is_empty() {
                                 None
                             } else {
@@ -1479,6 +1542,14 @@ pub(crate) mod common {
                                             );
                                         }
                                     }
+                                    if final_text.contains(crate::transcribe::SEGMENT_GAP_MARKER) {
+                                        crate::emit_ui_error(
+                                            &app,
+                                            "transcription-gap",
+                                            "Part of this dictation could not be transcribed; look for [transcription gap] in the pasted text.",
+                                            true,
+                                        );
+                                    }
                                     let paste_text = format!("{} ", final_text);
                                     crate::diagnostic_log::emergency_trace(format!(
                                         "[paste] seg-recovery start job_id={job_id_opt:?} chars={}",
@@ -1491,7 +1562,7 @@ pub(crate) mod common {
                                             ));
                                             session_metrics::record_paste_success();
                                             session_metrics::record_dictation_completed();
-                                 play_chime(&app, ChimeEvent::Finish);
+                                            play_chime(&app, ChimeEvent::Finish);
                                         }
                                         Ok(false) => {
                                             crate::diagnostic_log::emergency_trace(format!(
@@ -1604,6 +1675,9 @@ pub(crate) mod common {
 // the actual record / transcribe / cleanup / paste work.
 
 /// Unified dispatch enum — constructed once per event by platform code.
+// AutoController embeds a Hold and a Toggle controller; one Controller is
+// built per key event and dropped immediately, so the size gap is harmless.
+#[allow(clippy::large_enum_variant)]
 pub(super) enum Controller {
     Hold(HoldController),
     Toggle(ToggleController),
@@ -1738,8 +1812,9 @@ impl ToggleController {
             // Debounce: ignore stop within 300 ms of start. CGEventTap + IOHID
             // can both fire for the same physical press — without this guard the
             // second event would immediately stop the recording.
-            let elapsed_ms = common::now_ms()
-                .saturating_sub(common::LAST_RECORDING_START_MS.load(std::sync::atomic::Ordering::Acquire));
+            let elapsed_ms = common::now_ms().saturating_sub(
+                common::LAST_RECORDING_START_MS.load(std::sync::atomic::Ordering::Acquire),
+            );
             if elapsed_ms < 300 {
                 crate::diagnostic_log::emergency_trace(format!(
                     "[ptt_up] ignored toggle debounce elapsed_ms={elapsed_ms}"
@@ -1812,8 +1887,7 @@ pub(super) struct AutoController {
 
 /// The controller is rebuilt for each platform input event, so the press time
 /// must live outside the short-lived controller to survive key-down → key-up.
-static AUTO_PRESS_TIME_MS: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
+static AUTO_PRESS_TIME_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static AUTO_PRESS_WAS_BUSY: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
@@ -1838,7 +1912,9 @@ impl AutoController {
         if was_busy {
             // A second press needs to remain held long enough to distinguish a
             // toggle-stop tap from the configured hold-to-cancel gesture.
-            tracing::info!("[auto] press while busy -> waiting for tap/cancel decision timestamp_ms={now}");
+            tracing::info!(
+                "[auto] press while busy -> waiting for tap/cancel decision timestamp_ms={now}"
+            );
         } else {
             // Idle — start recording.
             tracing::info!("[auto] press idle timestamp_ms={now}");
@@ -1917,8 +1993,8 @@ mod imp {
         CGEventFlags, CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement,
         CGEventType, EventField,
     };
-    use std::os::raw::c_void;
     use crossbeam_channel::bounded;
+    use std::os::raw::c_void;
     use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
     use std::sync::Arc;
 
@@ -2124,7 +2200,15 @@ mod imp {
                 if target != Some(usage) {
                     return;
                 }
-                (Controller::from_mode(&hk.mode, &context.recorder, &context.tray_icon, &context.app), hk.cancel_on_hold)
+                (
+                    Controller::from_mode(
+                        &hk.mode,
+                        &context.recorder,
+                        &context.tray_icon,
+                        &context.app,
+                    ),
+                    hk.cancel_on_hold,
+                )
             };
 
             let bit = hid_usage_bit(usage);
@@ -2173,7 +2257,15 @@ mod imp {
 
             let (controller, cancel_on_hold) = {
                 let hk = context.hotkey_state.read();
-                (Controller::from_mode(&hk.mode, &context.recorder, &context.tray_icon, &context.app), hk.cancel_on_hold)
+                (
+                    Controller::from_mode(
+                        &hk.mode,
+                        &context.recorder,
+                        &context.tray_icon,
+                        &context.app,
+                    ),
+                    hk.cancel_on_hold,
+                )
             };
 
             if pressed {
@@ -2342,7 +2434,15 @@ mod imp {
         let etype = event.etype;
 
         // Read current config (RwLock read — nanoseconds, uncontended)
-        let (target_keycode, target_flag, controller, cancel_on_esc, cancel_on_hold, fkey_code, is_mouse_key) = {
+        let (
+            target_keycode,
+            target_flag,
+            controller,
+            cancel_on_esc,
+            cancel_on_hold,
+            fkey_code,
+            is_mouse_key,
+        ) = {
             let hk = hotkey_state.read();
             let (kc, f) = key_for_name(&hk.key);
             let fkc = fkey_code_for_name(&hk.key);
@@ -2374,11 +2474,9 @@ mod imp {
                         controller.press();
                     }
                 }
-                CGEventType::KeyUp => {
-                    if keycode == fkc {
-                        FKEY_DOWN.store(false, Ordering::Release);
-                        controller.release();
-                    }
+                CGEventType::KeyUp if keycode == fkc => {
+                    FKEY_DOWN.store(false, Ordering::Release);
+                    controller.release();
                 }
                 _ => {}
             }
@@ -2480,8 +2578,8 @@ mod imp {
                         match etype {
                             CGEventType::TapDisabledByTimeout
                             | CGEventType::TapDisabledByUserInput => {
-                                let raw = TAP_MACH_PORT_RAW.load(Ordering::Acquire)
-                                    as *const c_void;
+                                let raw =
+                                    TAP_MACH_PORT_RAW.load(Ordering::Acquire) as *const c_void;
                                 if !raw.is_null() {
                                     unsafe { CGEventTapEnable(raw, true) };
                                 }
@@ -2496,7 +2594,14 @@ mod imp {
                         // Never block the tap callback: if the processor is
                         // backed up, drop the event rather than stall the
                         // system-wide event stream (macOS would disable the tap).
-                        if evt_tx_cb.try_send(TapEvent { keycode, flags, etype }).is_err() {
+                        if evt_tx_cb
+                            .try_send(TapEvent {
+                                keycode,
+                                flags,
+                                etype,
+                            })
+                            .is_err()
+                        {
                             tracing::warn!("[hotkey] tap event dropped (processor backlog)");
                         }
                         // The tap never modifies or swallows events. It stays
@@ -2889,28 +2994,20 @@ mod imp {
 mod hotkey_win32;
 
 #[cfg(target_os = "windows")]
-pub use hotkey_win32::{accessibility_trusted, diagnostic_probe, iohid_listener_running, spawn, update_hotkey_vk, HotkeyProbe};
+pub use hotkey_win32::{
+    accessibility_trusted, diagnostic_probe, iohid_listener_running, spawn, update_hotkey_vk,
+    HotkeyProbe,
+};
 #[cfg(target_os = "macos")]
-pub use imp::{accessibility_trusted, diagnostic_probe, iohid_listener_running, spawn, update_hotkey_vk, HotkeyProbe};
+pub use imp::{
+    accessibility_trusted, diagnostic_probe, iohid_listener_running, spawn, update_hotkey_vk,
+    HotkeyProbe,
+};
 #[cfg(target_os = "linux")]
-pub use imp::{accessibility_trusted, diagnostic_probe, iohid_listener_running, spawn, update_hotkey_vk, HotkeyProbe};
-
-#[cfg(test)]
-mod tests {
-    // Controller architecture is validated by compilation and integration
-    // testing (the full dictation loop). Isolated unit testing of the
-    // HoldController / ToggleController dispatch requires constructed
-    // Arc<Recorder> / TrayIcon / AppHandle arguments, which are not
-    // available in a unit-test context without heavy mocking infrastructure.
-    //
-    // Key contracts verified at runtime:
-    //   - HoldController::press → common::ptt_down   (always start)
-    //   - HoldController::release → common::ptt_up   (always stop)
-    //   - ToggleController::press → toggles start/stop
-    //   - ToggleController::release → noop
-    //   - arm_hold_cancel_if_busy arms suppression only for HoldController
-    //   - cancel_if_busy arms suppression only for HoldController
-}
+pub use imp::{
+    accessibility_trusted, diagnostic_probe, iohid_listener_running, spawn, update_hotkey_vk,
+    HotkeyProbe,
+};
 
 /// Programmatically start a recording — same path as the physical PTT down stroke.
 /// Safe to call from any thread; spawns its own worker internally.
@@ -2930,6 +3027,23 @@ pub fn trigger_stop(
     app: &tauri::AppHandle,
 ) {
     common::ptt_up(recorder, tray_icon, app);
+}
+
+/// Auto-stop at the maximum recording duration: run the normal stop path so
+/// the captured audio is transcribed and pasted. In hold/auto modes the user
+/// is likely still holding the key, so arm one suppression slot so the
+/// eventual key-up no-ops instead of hitting IllegalTransition.
+pub fn trigger_stop_max_duration(
+    recorder: &std::sync::Arc<crate::recorder::Recorder>,
+    tray_icon: &tauri::tray::TrayIcon,
+    app: &tauri::AppHandle,
+) {
+    use tauri::Manager;
+    let mode = app.state::<crate::HotkeyState>().read().mode.clone();
+    if mode == "hold" || mode == "auto" {
+        common::arm_ptt_up_suppression();
+    }
+    common::ptt_up_impl(recorder, tray_icon, app, true);
 }
 
 /// Cancel an in-flight recording from anywhere (tray click, IPC command, the
@@ -2953,4 +3067,21 @@ pub fn trigger_cancel(
 /// arming would just swallow the user's next intentional press-to-stop.
 pub fn arm_ptt_up_suppression() {
     common::arm_ptt_up_suppression();
+}
+
+#[cfg(test)]
+mod tests {
+    // Controller architecture is validated by compilation and integration
+    // testing (the full dictation loop). Isolated unit testing of the
+    // HoldController / ToggleController dispatch requires constructed
+    // Arc<Recorder> / TrayIcon / AppHandle arguments, which are not
+    // available in a unit-test context without heavy mocking infrastructure.
+    //
+    // Key contracts verified at runtime:
+    //   - HoldController::press → common::ptt_down   (always start)
+    //   - HoldController::release → common::ptt_up   (always stop)
+    //   - ToggleController::press → toggles start/stop
+    //   - ToggleController::release → noop
+    //   - arm_hold_cancel_if_busy arms suppression only for HoldController
+    //   - cancel_if_busy arms suppression only for HoldController
 }

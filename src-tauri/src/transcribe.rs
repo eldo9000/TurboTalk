@@ -296,9 +296,7 @@ pub fn detect_prefix_fragment(text: &str) -> Option<RejectReason> {
         let run_len = run_end - i;
         if run_len >= 3 && run_end < words.len() {
             let next_lower = words[run_end].to_lowercase();
-            if next_lower.starts_with(frag_lower.as_str())
-                && next_lower.len() > frag_lower.len()
-            {
+            if next_lower.starts_with(frag_lower.as_str()) && next_lower.len() > frag_lower.len() {
                 tracing::debug!(
                     "[detect_garbage] prefix-fragment {:?} ×{} before {:?}",
                     fragment,
@@ -589,10 +587,7 @@ pub trait TranscriptionBackend: Send + Sync {
     /// Transcribe bytes without the configured vocabulary prompt. Streaming
     /// preview callers use this to keep decoder work lightweight and isolated
     /// from user vocabulary boosting.
-    fn transcribe_bytes_unboosted(
-        &self,
-        wav_bytes: &[u8],
-    ) -> anyhow::Result<TranscriptOutcome> {
+    fn transcribe_bytes_unboosted(&self, wav_bytes: &[u8]) -> anyhow::Result<TranscriptOutcome> {
         self.transcribe_bytes(wav_bytes)
     }
 
@@ -1138,10 +1133,7 @@ impl TranscriptionBackend for WhisperBackend {
         WhisperBackend::transcribe_bytes(self, wav_bytes)
     }
 
-    fn transcribe_bytes_unboosted(
-        &self,
-        wav_bytes: &[u8],
-    ) -> anyhow::Result<TranscriptOutcome> {
+    fn transcribe_bytes_unboosted(&self, wav_bytes: &[u8]) -> anyhow::Result<TranscriptOutcome> {
         WhisperBackend::transcribe_bytes_with_vocabulary(self, wav_bytes, false)
     }
 
@@ -1581,11 +1573,11 @@ fn wav_bytes_from_samples(samples: &[f32]) -> anyhow::Result<Vec<u8>> {
     // fmt chunk (PCM 16-bit mono 16 kHz)
     bytes.extend_from_slice(b"fmt ");
     bytes.extend_from_slice(&16u32.to_le_bytes()); // chunk size
-    bytes.extend_from_slice(&1u16.to_le_bytes());  // audio format (PCM)
-    bytes.extend_from_slice(&1u16.to_le_bytes());  // channels (mono)
+    bytes.extend_from_slice(&1u16.to_le_bytes()); // audio format (PCM)
+    bytes.extend_from_slice(&1u16.to_le_bytes()); // channels (mono)
     bytes.extend_from_slice(&16_000u32.to_le_bytes()); // sample rate
     bytes.extend_from_slice(&32_000u32.to_le_bytes()); // byte rate (16000 * 1 * 2)
-    bytes.extend_from_slice(&2u16.to_le_bytes());  // block align
+    bytes.extend_from_slice(&2u16.to_le_bytes()); // block align
     bytes.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
 
     // data chunk
@@ -1604,7 +1596,7 @@ fn wav_bytes_from_samples(samples: &[f32]) -> anyhow::Result<Vec<u8>> {
 /// Placeholder inserted where a segment could not be transcribed even after
 /// every retry. Visible on purpose: a silent hole in pasted text is worse than
 /// an obvious marker.
-const SEGMENT_GAP_MARKER: &str = "[transcription gap]";
+pub(crate) const SEGMENT_GAP_MARKER: &str = "[transcription gap]";
 
 /// One attempt-pair at transcribing a segment's samples (with the vocabulary
 /// prompt, since segment text is part of the final transcript): first try,
@@ -1624,7 +1616,9 @@ fn transcribe_segment_samples(index: usize, samples: &[f32]) -> Option<String> {
     };
 
     let result = run_raw_bytes(&wav_bytes).or_else(|e| {
-        tracing::warn!("[seg-transcriber] segment {index} first attempt failed: {e} — retrying once");
+        tracing::warn!(
+            "[seg-transcriber] segment {index} first attempt failed: {e} — retrying once"
+        );
         run_raw_bytes(&wav_bytes)
     });
 
@@ -2068,8 +2062,7 @@ mod tests {
     fn wav_bytes_from_samples_round_trips() {
         let samples: Vec<f32> = (0..1600).map(|i| (i as f32 / 1600.0) * 0.5).collect();
         let wav_bytes = wav_bytes_from_samples(&samples).expect("bytes ok");
-        let reader = hound::WavReader::new(std::io::Cursor::new(&wav_bytes[..]))
-            .expect("read ok");
+        let reader = hound::WavReader::new(std::io::Cursor::new(&wav_bytes[..])).expect("read ok");
         let spec = reader.spec();
         assert_eq!(spec.channels, 1);
         assert_eq!(spec.sample_rate, 16_000);

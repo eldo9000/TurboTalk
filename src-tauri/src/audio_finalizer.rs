@@ -4,13 +4,14 @@
 // Worker boundary contract
 // =============================================================================
 //
-// The audio pipeline has two threads of execution after this lands:
+// The audio pipeline has three threads of execution:
 //
 //   1. cpal callback thread (owned by CoreAudio)
 //      Allowed operations: push the new sample slice into the pre-allocated
-//      lock-free SPSC ring (`rtrb`), feed the pre-roll ring, update the
-//      level meter atomic. Nothing else. No allocation, no channel sends,
-//      no DSP.
+//      lock-free SPSC ring (`rtrb`), update the level meter atomic, and
+//      (only while the warm stream is idle) append to the short pre-roll
+//      buffer (a `Mutex<VecDeque>` bounded to `preroll_capacity`, not
+//      lock-free). No channel sends, no DSP.
 //
 //   2. capture-feeder thread (spawned in `AudioCapture::start`)
 //      Periodically (every ~10 ms) pops whatever is in the ring, appends it

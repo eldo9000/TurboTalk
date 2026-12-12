@@ -39,8 +39,8 @@ pub fn paste(text: &str) -> anyhow::Result<bool> {
     // We use Key::Layout('v') (virtual-key code) rather than Key::Unicode('v')
     // (WM_CHAR) because Ctrl+V is a keyboard accelerator that dispatches on
     // VK_V (0x56), not a character event.
-    let mut enigo = Enigo::new(&Settings::default())
-        .map_err(|e| anyhow::anyhow!("enigo init failed: {e}"))?;
+    let mut enigo =
+        Enigo::new(&Settings::default()).map_err(|e| anyhow::anyhow!("enigo init failed: {e}"))?;
 
     enigo
         .key(Key::Control, Direction::Press)
@@ -65,9 +65,9 @@ pub fn paste(text: &str) -> anyhow::Result<bool> {
     if let Some(snapshot) = snapshot {
         match win_clipboard::restore(&snapshot) {
             Ok(true) => tracing::info!("[win_paste] clipboard restored"),
-            Ok(false) => tracing::warn!(
-                "[win_paste] clipboard changed during paste, restore skipped"
-            ),
+            Ok(false) => {
+                tracing::warn!("[win_paste] clipboard changed during paste, restore skipped")
+            }
             Err(e) => tracing::warn!("[win_paste] clipboard restore failed: {e}"),
         }
     }

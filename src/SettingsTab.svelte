@@ -24,6 +24,7 @@
     cfgSoundVolume = $bindable(),
     cfgPauseMediaOnDictate = $bindable(),
     cfgRestoreClipboard = $bindable(),
+    cfgLogTranscripts = $bindable(false),
     ZOOM_LEVELS = [],
     zoomIdx = $bindable(),
     hotkeySide = $bindable(),
@@ -149,6 +150,19 @@
           onclick={() => { cfgRestoreClipboard = false; onSaveSettings(); }}
           class={seg(!cfgRestoreClipboard, 1, 2)}
           data-tip="Keep the transcript on the clipboard after pasting">Disabled</button>
+      </div>
+    </div>
+    <div class="tt-row tt-row-field" data-tip="Write dictated text to a local log file. Off by default; for debugging only">
+      <span class="tt-lbl">Keep a local log of dictated text (debugging)</span>
+      <div class="tt-seg tt-setting-seg">
+        <button
+          onclick={() => { cfgLogTranscripts = true; onSaveSettings(); }}
+          class={seg(cfgLogTranscripts, 0, 2)}
+          data-tip="Save every dictation as plaintext in the local log">Enabled</button>
+        <button
+          onclick={() => { cfgLogTranscripts = false; onSaveSettings(); }}
+          class={seg(!cfgLogTranscripts, 1, 2)}
+          data-tip="Never write dictated text to disk logs">Disabled</button>
       </div>
     </div>
     <div class="tt-row tt-row-field tt-recording-select-row" data-tip="Which key triggers push-to-talk">

@@ -289,7 +289,10 @@ impl Recorder {
         // under the lock, release, abort, then re-take the lock to finish.
         let (was_transcribing, epoch) = {
             let s = self.state.lock();
-            (matches!(*s, State::Transcribing), self.job_epoch.load(Ordering::SeqCst))
+            (
+                matches!(*s, State::Transcribing),
+                self.job_epoch.load(Ordering::SeqCst),
+            )
         };
         if was_transcribing {
             // Kill the in-flight whisper-server (best-effort).

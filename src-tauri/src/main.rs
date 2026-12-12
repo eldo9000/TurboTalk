@@ -10,11 +10,7 @@ fn main() {
         use std::ffi::CString;
         let name = CString::new("TurboTalk-SingleInstance-Mutex").unwrap();
         let handle = unsafe {
-            winapi::um::synchapi::CreateMutexA(
-                std::ptr::null_mut(),
-                1i32,
-                name.as_ptr(),
-            )
+            winapi::um::synchapi::CreateMutexA(std::ptr::null_mut(), 1i32, name.as_ptr())
         };
         if handle.is_null() {
             eprintln!("[main] CreateMutexA failed — exiting");
@@ -22,7 +18,9 @@ fn main() {
         }
         if unsafe { winapi::um::errhandlingapi::GetLastError() } == 183u32 {
             eprintln!("[main] Another instance is already running — exiting");
-            unsafe { let _ = winapi::um::handleapi::CloseHandle(handle); }
+            unsafe {
+                let _ = winapi::um::handleapi::CloseHandle(handle);
+            }
             return;
         }
         // Handle stays open for the process lifetime to hold the mutex.
@@ -58,9 +56,7 @@ fn main() {
         eprintln!("=== END TURBOTALK PANIC ===");
         // Also persist to the emergency log so a panic in a packaged build
         // (no visible stderr) leaves a trace. Location + message only.
-        turbotalk_lib::diagnostic_log::emergency_trace(format!(
-            "[panic] {loc}: {payload}"
-        ));
+        turbotalk_lib::diagnostic_log::emergency_trace(format!("[panic] {loc}: {payload}"));
     }));
 
     turbotalk_lib::run();

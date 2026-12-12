@@ -145,11 +145,11 @@ fn automatic_paste_status() -> PermissionStatus {
         PermissionStatus::Granted
     } else {
         if !WARNED_AX_FALLBACK.swap(true, Ordering::Relaxed) {
-        tracing::warn!(
-            "[permissions] AXIsProcessTrusted() returned false; \
+            tracing::warn!(
+                "[permissions] AXIsProcessTrusted() returned false; \
                  relying on IOHIDManager keyboard fallback (Input Monitoring) for hotkey"
-        );
-    }
+            );
+        }
         PermissionStatus::Denied
     }
 }
@@ -468,8 +468,7 @@ pub fn check_readiness() -> Readiness {
     // works regardless of what IOHIDCheckAccess reports. TCC can show Denied
     // for a freshly-rebuilt binary (stale code-hash entry) while the listener
     // is actively delivering events.
-    let input_monitoring_ok =
-        ok(input_monitoring) || crate::hotkey::iohid_listener_running();
+    let input_monitoring_ok = ok(input_monitoring) || crate::hotkey::iohid_listener_running();
     // Microphone: only block on explicit Denied. NotDetermined means cpal has
     // not yet prompted, or AVFoundation's TCC view of a cpal-granted permission
     // is stale. Either way the audio stream will open (or prompt) on first use.
@@ -477,7 +476,11 @@ pub fn check_readiness() -> Readiness {
     // System audio: only relevant on macOS 15+. Non-blocking — media pause
     // gracefully falls back when it's unavailable.
     let system_audio_ok = !matches!(system_audio, PermissionStatus::Denied);
-    let ready = ok(accessibility) && input_monitoring_ok && microphone_ok && system_audio_ok && model_present;
+    let ready = ok(accessibility)
+        && input_monitoring_ok
+        && microphone_ok
+        && system_audio_ok
+        && model_present;
     tracing::info!(
         "[readiness] accessibility={:?} input_monitoring={:?}(ok={}) microphone={:?}(ok={}) system_audio={:?}(ok={}) model_present={} iohid_running={} ready={}",
         accessibility, input_monitoring, input_monitoring_ok, microphone, microphone_ok, system_audio, system_audio_ok,

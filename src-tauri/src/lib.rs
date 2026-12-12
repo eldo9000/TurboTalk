@@ -13,7 +13,6 @@
 pub mod audio;
 pub mod audio_finalizer;
 pub mod cleanup;
-pub mod pre_format;
 pub mod diagnostic_log;
 pub mod diagnostics;
 pub mod hotkey;
@@ -21,6 +20,7 @@ pub mod macos_input_monitoring;
 pub mod media_control;
 pub mod paste;
 pub mod permissions;
+pub mod pre_format;
 pub mod recorder;
 pub mod session_metrics;
 pub mod settings;
@@ -86,8 +86,15 @@ fn save_config(
     let old_hotkey = hotkey_state.read().key.clone();
     *hotkey_state.write() = cfg.hotkey.clone();
     // Propagate hotkey changes to the running hook without restart.
-    if old_hotkey != cfg.hotkey.key || old_cfg.hotkey.cancel_on_esc != cfg.hotkey.cancel_on_esc || old_cfg.hotkey.cancel_on_hold != cfg.hotkey.cancel_on_hold {
-        hotkey::update_hotkey_vk(&cfg.hotkey.key, cfg.hotkey.cancel_on_esc, cfg.hotkey.cancel_on_hold);
+    if old_hotkey != cfg.hotkey.key
+        || old_cfg.hotkey.cancel_on_esc != cfg.hotkey.cancel_on_esc
+        || old_cfg.hotkey.cancel_on_hold != cfg.hotkey.cancel_on_hold
+    {
+        hotkey::update_hotkey_vk(
+            &cfg.hotkey.key,
+            cfg.hotkey.cancel_on_esc,
+            cfg.hotkey.cancel_on_hold,
+        );
     }
     // Position before showing so the overlay never renders at a stale location.
     windowing::reposition_overlay_to_cursor_monitor(&app);
@@ -390,8 +397,7 @@ async fn delete_backend_model(family: String, mut variant: String) -> Result<boo
             // Allow-list: only known variant slugs map to a directory, so a
             // crafted `variant` ("", ".", "..", "a/b") can never name the
             // models root or escape it.
-            let Some(parsed) = crate::transcribe_backends::parakeet::parse_variant(&variant)
-            else {
+            let Some(parsed) = crate::transcribe_backends::parakeet::parse_variant(&variant) else {
                 return Err(format!("unknown Parakeet variant {:?}", variant));
             };
             variant = parsed.name().to_string();
@@ -429,12 +435,10 @@ async fn delete_backend_model(family: String, mut variant: String) -> Result<boo
     tracing::info!("[models] deleted backend bundle {}", canon.display());
 
     let mut cfg = (*settings::load()).clone();
-    if cfg.backend_variant == variant {
-        if matches!(cfg.backend, BackendFamily::Parakeet) {
-            cfg.backend_variant.clear();
-            settings::save(&cfg).map_err(|e| format!("failed to save config: {}", e))?;
-            settings::update_cache(&cfg);
-        }
+    if cfg.backend_variant == variant && matches!(cfg.backend, BackendFamily::Parakeet) {
+        cfg.backend_variant.clear();
+        settings::save(&cfg).map_err(|e| format!("failed to save config: {}", e))?;
+        settings::update_cache(&cfg);
     }
 
     transcribe::invalidate_worker();
@@ -982,7 +986,11 @@ async fn download_parakeet_model(
 
     let event_name = format!("parakeet-{}", variant);
     let mut cancel_keys = vec![event_name.clone()];
-    cancel_keys.extend(files.iter().map(|f| format!("{}-{}", event_name, f.local_name)));
+    cancel_keys.extend(
+        files
+            .iter()
+            .map(|f| format!("{}-{}", event_name, f.local_name)),
+    );
     let _cancel_guard = CancelGuard::new(&cancel_set, cancel_keys);
     let client = reqwest::Client::builder()
         .user_agent("TurboTalk/0.0.1")
@@ -1339,7 +1347,9 @@ fn cancel_recording(
     // Arm one suppression slot so it no-ops instead of cascading into
     // CANCEL_PENDING. Toggle mode releases are already no-ops, so skip.
     let hotkey_mode = hotkey_state.read().mode.clone();
-    if (hotkey_mode == "hold" || hotkey_mode == "auto") && matches!(state, recorder::State::Recording) {
+    if (hotkey_mode == "hold" || hotkey_mode == "auto")
+        && matches!(state, recorder::State::Recording)
+    {
         hotkey::arm_ptt_up_suppression();
     }
     hotkey::trigger_cancel(rec, tray, &app);
@@ -1595,6 +1605,16 @@ pub fn run() {
                         // to learn a new clear-overlay path.
                         let _ = level_app.emit("recording-discarded", ());
                     }
+                    if level_rec.max_duration_hit() && level_rec.is_recording() {
+                        tracing::warn!("[lib] max recording duration reached — auto-stopping");
+                        hotkey::trigger_stop_max_duration(&level_rec, &level_tray, &level_app);
+                        emit_ui_error(
+                            &level_app,
+                            "max-duration",
+                            "Recording stopped at the 10 minute limit; transcribing what was captured.",
+                            true,
+                        );
+                    }
                     let is_recording = level_rec.is_recording();
                     if is_recording {
                         let _ = level_app.emit("audio-level", level_rec.level());
@@ -1716,8 +1736,8 @@ fn spawn_tracing_watchdog(_app: tauri::AppHandle) {
                 .map(|d| now().saturating_sub(d.as_secs()))
                 .unwrap_or(u64::MAX);
 
-            if age_secs > TRACING_STALE_SECS {
-                if !already_fired.swap(true, Ordering::AcqRel) {
+            if age_secs > TRACING_STALE_SECS && !already_fired.swap(true, Ordering::AcqRel) {
+                {
                     let log_path = newest
                         .as_ref()
                         .map(|p| p.display().to_string())

@@ -28,11 +28,8 @@ pub fn try_inject(text: &str) -> anyhow::Result<Option<()>> {
 
         let attr_focused = CFString::new("AXFocusedUIElement");
         let mut focused: CFTypeRef = ptr::null();
-        let err = AXUIElementCopyAttributeValue(
-            system,
-            attr_focused.as_concrete_TypeRef(),
-            &mut focused,
-        );
+        let err =
+            AXUIElementCopyAttributeValue(system, attr_focused.as_concrete_TypeRef(), &mut focused);
         CFRelease(system);
 
         if err != AX_SUCCESS || focused.is_null() {
@@ -83,11 +80,8 @@ fn role_string(element: CFTypeRef) -> Option<String> {
     unsafe {
         let attr_role = CFString::new("AXRole");
         let mut role: CFTypeRef = ptr::null();
-        let err = AXUIElementCopyAttributeValue(
-            element,
-            attr_role.as_concrete_TypeRef(),
-            &mut role,
-        );
+        let err =
+            AXUIElementCopyAttributeValue(element, attr_role.as_concrete_TypeRef(), &mut role);
         if err == AX_SUCCESS && !role.is_null() {
             let role_cf = CFString::wrap_under_create_rule(role as CFStringRef);
             let s = role_cf.to_string();

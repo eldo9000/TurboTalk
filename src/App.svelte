@@ -380,6 +380,7 @@
   let cfgBackendVariant    = $state('');
   let cfgPauseMediaOnDictate = $state(true);
   let cfgRestoreClipboard = $state(true);
+  let cfgLogTranscripts = $state(false);
   let readinessModelPresent = $state(false);
   let cfgIdleTimeout       = $state(0);
   let pendingTimeouts = new Set();
@@ -539,6 +540,7 @@
       backend_variant: cfgBackendVariant,
       pause_media_on_dictate: cfgPauseMediaOnDictate,
       restore_clipboard: cfgRestoreClipboard,
+      log_transcripts: cfgLogTranscripts,
       show_splash: cfgShowSplash,
       cleanup: {
         mode: cfgCleanupMode,
@@ -666,6 +668,7 @@
     cfgBackendVariant    = cfg.backend_variant                   ?? '';
     cfgPauseMediaOnDictate = cfg.pause_media_on_dictate          ?? true;
     cfgRestoreClipboard = cfg.restore_clipboard                  ?? true;
+    cfgLogTranscripts = cfg.log_transcripts                      ?? false;
     cfgShowSplash        = cfg.show_splash                     ?? true;
     cfgLaunchLogin       = launch;
     audioDevices         = devs;
@@ -1008,6 +1011,7 @@
       cfgBackendVariant    = initialCfg.backend_variant                   ?? '';
       cfgPauseMediaOnDictate = initialCfg.pause_media_on_dictate          ?? true;
       cfgRestoreClipboard = initialCfg.restore_clipboard                  ?? true;
+      cfgLogTranscripts = initialCfg.log_transcripts                      ?? false;
       cfgShowSplash        = initialCfg.show_splash                     ?? true;
       // Splash card: show for 2 seconds on startup, then auto-dismiss.
       if (cfgShowSplash) {
@@ -1189,6 +1193,7 @@
         bind:cfgSoundVolume
         bind:cfgPauseMediaOnDictate
         bind:cfgRestoreClipboard
+        bind:cfgLogTranscripts
         {ZOOM_LEVELS}
         bind:zoomIdx
         bind:hotkeySide

@@ -24,9 +24,15 @@ TurboTalk is a personal-use voice dictation utility for macOS (not a public prod
 
 ```bash
 npm install
-npm run tauri dev    # dev port 1428
-npm run package      # produces build/TurboTalk-<version>-macos-arm64.dmg
+npm run tauri dev      # via scripts/tauri.mjs, which merges src-tauri/tauri.dev.conf.json (dev identity)
+npm run typecheck      # tsc + svelte-check
+npm run package        # produces build/TurboTalk-<version>-macos-arm64.dmg
+npm run local-install  # package:app + install:app (app into /Applications)
 ```
+
+Dev and release are separate identities so they never share config or TCC grants: dev (`tauri dev`) is
+`com.turbotalk.dictation2.dev` with data in `~/Library/Application Support/turbotalk-dev`; release is
+`com.turbotalk.dictation2` with data in `~/Library/Application Support/turbotalk`.
 
 ## Platform API Discipline
 
@@ -57,7 +63,9 @@ TurboTalk touches platform boundaries on every hotkey, audio callback, clipboard
 
 ## Key Modules
 
-See `docs/ARCHITECTURE.md`. Core: `audio.rs` (cpal mic, 45s idle-close), `recorder.rs` (6-state dictation lifecycle), `transcribe.rs` (whisper.cpp sidecar, 300ms pre-roll), `hotkey.rs` (CGEventTap), `cleanup.rs` (Chaperone LLM router), `paste.rs` (arboard + osascript).
+See `docs/ARCHITECTURE.md`. Core: `audio.rs` (cpal mic, 45s idle-close, 600 s capture cap), `recorder.rs` (6-state dictation lifecycle), `transcribe.rs` (whisper.cpp sidecar, 300ms pre-roll), `hotkey.rs` (CGEventTap), `cleanup.rs` (deterministic text cleanup, no LLM; ollama is gone), `paste/` (three tiers: Accessibility injection, then NSPasteboard + synthetic Cmd+V, then clipboard-only).
+
+**Known exception to the no-osascript rule:** `paste/synthetic_keys.rs` still sends Cmd+V via `osascript` (System Events). The documented API is `CGEventPost`, but `CGEventSourceCreate` / `CGEventCreateKeyboardEvent` crashed with EXC_BREAKPOINT on macOS 26 from ad-hoc signed builds. Revisit with the Developer ID signed build (TASK-90 B3); until then do not add other osascript uses.
 
 ## Habits
 

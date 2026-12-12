@@ -71,8 +71,12 @@ pub mod native {
     fn nsstring_to_string(ns: *mut AnyObject) -> String {
         unsafe {
             let utf8: *const c_char = msg_send![ns, UTF8String];
-            if utf8.is_null() { return String::new(); }
-            std::ffi::CStr::from_ptr(utf8).to_string_lossy().into_owned()
+            if utf8.is_null() {
+                return String::new();
+            }
+            std::ffi::CStr::from_ptr(utf8)
+                .to_string_lossy()
+                .into_owned()
         }
     }
 
@@ -86,7 +90,9 @@ pub mod native {
         unsafe {
             let ptr: *const c_void = msg_send![data, bytes];
             let len: usize = msg_send![data, length];
-            if ptr.is_null() || len == 0 { return Vec::new(); }
+            if ptr.is_null() || len == 0 {
+                return Vec::new();
+            }
             std::slice::from_raw_parts(ptr as *const u8, len).to_vec()
         }
     }
@@ -94,11 +100,15 @@ pub mod native {
     pub fn snapshot() -> Result<PasteboardSnapshot> {
         unsafe {
             let pb: *mut AnyObject = msg_send![objc2::class!(NSPasteboard), generalPasteboard];
-            if pb.is_null() { anyhow::bail!("NSPasteboard returned null"); }
+            if pb.is_null() {
+                anyhow::bail!("NSPasteboard returned null");
+            }
             let change_count: i64 = msg_send![pb, changeCount];
 
             let items_obj: *mut AnyObject = msg_send![pb, pasteboardItems];
-            let items = if items_obj.is_null() { Vec::new() } else {
+            let items = if items_obj.is_null() {
+                Vec::new()
+            } else {
                 let count: usize = msg_send![items_obj, count];
                 let mut items = Vec::with_capacity(count);
                 for i in 0..count {
@@ -111,7 +121,11 @@ pub mod native {
                         let uti: *mut AnyObject = msg_send![types_array, objectAtIndex: j];
                         let type_name = nsstring_to_string(uti);
                         let data_obj: *mut AnyObject = msg_send![item, dataForType: uti];
-                        let bytes = if data_obj.is_null() { Vec::new() } else { nsdata_to_vec(data_obj) };
+                        let bytes = if data_obj.is_null() {
+                            Vec::new()
+                        } else {
+                            nsdata_to_vec(data_obj)
+                        };
                         types.push(type_name);
                         data.push(bytes);
                     }
@@ -119,7 +133,10 @@ pub mod native {
                 }
                 items
             };
-            Ok(PasteboardSnapshot { change_count, items })
+            Ok(PasteboardSnapshot {
+                change_count,
+                items,
+            })
         }
     }
 
@@ -128,7 +145,9 @@ pub mod native {
     pub fn write_text(text: &str) -> Result<()> {
         unsafe {
             let pb: *mut AnyObject = msg_send![objc2::class!(NSPasteboard), generalPasteboard];
-            if pb.is_null() { anyhow::bail!("NSPasteboard returned null"); }
+            if pb.is_null() {
+                anyhow::bail!("NSPasteboard returned null");
+            }
             let () = msg_send![pb, clearContents];
             let item: *mut AnyObject = msg_send![objc2::class!(NSPasteboardItem), alloc];
             let item: *mut AnyObject = msg_send![item, init];
@@ -136,8 +155,13 @@ pub mod native {
             let ns_text = ns_string(text);
             let ns_type = ns_string("public.utf8-plain-text");
             let ok: i8 = msg_send![item, setString: ns_text, forType: ns_type];
-            if ok == 0 { anyhow::bail!("setString:forType: returned NO"); }
-            for marker in ["org.nspasteboard.TransientType", "org.nspasteboard.ConcealedType"] {
+            if ok == 0 {
+                anyhow::bail!("setString:forType: returned NO");
+            }
+            for marker in [
+                "org.nspasteboard.TransientType",
+                "org.nspasteboard.ConcealedType",
+            ] {
                 let t = ns_string(marker);
                 let d = nsdata_from_bytes(b"");
                 let _: i8 = msg_send![item, setData: d, forType: t];
@@ -145,7 +169,9 @@ pub mod native {
             let arr: *mut AnyObject = msg_send![objc2::class!(NSMutableArray), array];
             let () = msg_send![arr, addObject: item];
             let ok: i8 = msg_send![pb, writeObjects: arr];
-            if ok == 0 { anyhow::bail!("writeObjects: returned NO"); }
+            if ok == 0 {
+                anyhow::bail!("writeObjects: returned NO");
+            }
             Ok(())
         }
     }
@@ -153,7 +179,9 @@ pub mod native {
     pub fn current_change_count() -> Result<i64> {
         unsafe {
             let pb: *mut AnyObject = msg_send![objc2::class!(NSPasteboard), generalPasteboard];
-            if pb.is_null() { anyhow::bail!("NSPasteboard returned null"); }
+            if pb.is_null() {
+                anyhow::bail!("NSPasteboard returned null");
+            }
             let count: i64 = msg_send![pb, changeCount];
             Ok(count)
         }
@@ -162,11 +190,17 @@ pub mod native {
     pub fn restore_if_untouched(snapshot: &PasteboardSnapshot) -> Result<bool> {
         unsafe {
             let pb: *mut AnyObject = msg_send![objc2::class!(NSPasteboard), generalPasteboard];
-            if pb.is_null() { anyhow::bail!("NSPasteboard returned null"); }
+            if pb.is_null() {
+                anyhow::bail!("NSPasteboard returned null");
+            }
             let current: i64 = msg_send![pb, changeCount];
-            if current != snapshot.change_count { return Ok(false); }
+            if current != snapshot.change_count {
+                return Ok(false);
+            }
             let () = msg_send![pb, clearContents];
-            if snapshot.items.is_empty() { return Ok(true); }
+            if snapshot.items.is_empty() {
+                return Ok(true);
+            }
             let arr: *mut AnyObject = msg_send![objc2::class!(NSMutableArray), array];
             for item in &snapshot.items {
                 let ns_item: *mut AnyObject = msg_send![objc2::class!(NSPasteboardItem), alloc];
@@ -180,7 +214,9 @@ pub mod native {
                 let () = msg_send![arr, addObject: ns_item];
             }
             let ok: i8 = msg_send![pb, writeObjects: arr];
-            if ok == 0 { anyhow::bail!("writeObjects: returned NO"); }
+            if ok == 0 {
+                anyhow::bail!("writeObjects: returned NO");
+            }
             Ok(true)
         }
     }

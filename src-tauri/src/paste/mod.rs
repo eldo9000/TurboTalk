@@ -42,11 +42,10 @@ where
 {
     use std::sync::mpsc;
     let (tx, rx) = mpsc::channel();
-    app
-        .run_on_main_thread(move || {
-            let _ = tx.send(f());
-        })
-        .map_err(|e| anyhow::anyhow!("run_on_main_thread failed: {e:?}"))?;
+    app.run_on_main_thread(move || {
+        let _ = tx.send(f());
+    })
+    .map_err(|e| anyhow::anyhow!("run_on_main_thread failed: {e:?}"))?;
     rx.recv_timeout(std::time::Duration::from_secs(3))
         .map_err(|e| anyhow::anyhow!("main thread result recv failed: {e}"))?
 }
@@ -74,7 +73,9 @@ pub fn paste(text: &str, app: &tauri::AppHandle) -> anyhow::Result<bool> {
                 return Ok(true);
             }
             Ok(None) => {
-                tracing::debug!("[paste] Tier 1 (AX injection) not supported by element, falling through");
+                tracing::debug!(
+                    "[paste] Tier 1 (AX injection) not supported by element, falling through"
+                );
             }
             Err(e) => {
                 tracing::warn!("[paste] Tier 1 (AX injection) error: {e}, falling through");
@@ -97,18 +98,16 @@ pub fn paste(text: &str, app: &tauri::AppHandle) -> anyhow::Result<bool> {
         match dispatch_native(app, clipboard::native::snapshot) {
             Ok(s) => {
                 let text_owned = text.to_string();
-                if let Err(e) = dispatch_native(app, move || {
-                    clipboard::native::write_text(&text_owned)
-                }) {
+                if let Err(e) =
+                    dispatch_native(app, move || clipboard::native::write_text(&text_owned))
+                {
                     tracing::warn!("[paste] native write failed (falling back to pbcopy): {e}");
                     let _ = clipboard::write_text(text);
                 }
                 Some(s)
             }
             Err(e) => {
-                tracing::warn!(
-                    "[paste] native snapshot failed (falling back to pbcopy): {e}"
-                );
+                tracing::warn!("[paste] native snapshot failed (falling back to pbcopy): {e}");
                 if let Err(e) = clipboard::write_text(text) {
                     tracing::warn!("[paste] pbcopy write failed: {e}");
                 }
@@ -139,9 +138,7 @@ pub fn paste(text: &str, app: &tauri::AppHandle) -> anyhow::Result<bool> {
                     tracing::info!("[paste] Tier 2 — clipboard restored (changeCount guard)")
                 }
                 Ok(false) => {
-                    tracing::warn!(
-                        "[paste] Tier 2 — clipboard changed, restore skipped"
-                    )
+                    tracing::warn!("[paste] Tier 2 — clipboard changed, restore skipped")
                 }
                 Err(e) => {
                     tracing::warn!("[paste] Tier 2 — native restore error: {e}")

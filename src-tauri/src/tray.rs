@@ -77,6 +77,8 @@ fn rect(px: &mut [u8], w: u32, x: u32, y: u32, rw: u32, rh: u32, r: u8, g: u8, b
 // mode so macOS renders it in the system menu bar text color. Recording and
 // transcribing states use non-template icons so actual RGB colors show.
 
+// Geometry of the glyph; a struct isn't worth it for one private helper.
+#[allow(clippy::too_many_arguments)]
 fn draw_t(px: &mut [u8], w: u32, ox: u32, oy: u32, lw: u32, lh: u32, bar_h: u32, stem_w: u32) {
     rect(px, w, ox, oy, lw, bar_h, 255, 255, 255);
     rect(
@@ -195,7 +197,14 @@ pub fn build(app: &tauri::App) -> tauri::Result<TrayIcon> {
     let sep2 = PredefinedMenuItem::separator(app)?;
     let menu = Menu::with_items(
         app,
-        &[&launch_item, &sep1, &show_item, &sep2, &restart_item, &quit_item],
+        &[
+            &launch_item,
+            &sep1,
+            &show_item,
+            &sep2,
+            &restart_item,
+            &quit_item,
+        ],
     )?;
 
     let launch_item_ref = launch_item.clone();
@@ -203,8 +212,7 @@ pub fn build(app: &tauri::App) -> tauri::Result<TrayIcon> {
     let tray_first_manual_main_show = first_manual_main_show.clone();
     let menu_first_manual_main_show = first_manual_main_show.clone();
     let tray_icon: TrayIcon = TrayIconBuilder::new()
-        .icon(make_icon(TrayState::Idle))
-        .icon_as_template(true)
+        .icon_templated(make_icon(TrayState::Idle))
         .menu(&menu)
         .show_menu_on_left_click(false)
         .tooltip("TurboTalk")
@@ -224,10 +232,10 @@ pub fn build(app: &tauri::App) -> tauri::Result<TrayIcon> {
                     if m == "hold" || m == "auto" {
                         crate::hotkey::arm_ptt_up_suppression();
                     }
-                    crate::hotkey::trigger_cancel(rec.inner(), tray, &app);
+                    crate::hotkey::trigger_cancel(rec.inner(), tray, app);
                     return;
                 }
-                crate::show_main_window(&app, &tray_first_manual_main_show);
+                crate::show_main_window(app, &tray_first_manual_main_show);
                 let _ = app.emit("open-history", ());
             }
         })
@@ -297,10 +305,10 @@ pub fn build(app: &tauri::App) -> tauri::Result<TrayIcon> {
 /// (system menu bar text color). Recording/Transcribing use non-template
 /// mode so the actual RGB colors render (red circle, amber circle).
 pub fn set_tray_icon(tray: &TrayIcon, state: TrayState) {
-    let _ = tray.set_icon(Some(make_icon(state)));
-    #[cfg(target_os = "macos")]
-    {
-        let _ = tray.set_icon_as_template(matches!(state, TrayState::Idle));
+    // Template (system-recoloured) only for Idle; set_icon draws as-is.
+    if matches!(state, TrayState::Idle) {
+        let _ = tray.set_icon_templated(Some(make_icon(state)));
+    } else {
+        let _ = tray.set_icon(Some(make_icon(state)));
     }
 }
-

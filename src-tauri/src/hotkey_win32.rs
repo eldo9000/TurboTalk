@@ -16,9 +16,8 @@ use tauri::{tray::TrayIcon, AppHandle};
 use winapi::shared::minwindef::{HINSTANCE, LPARAM, LRESULT, WPARAM};
 use winapi::shared::windef::HHOOK;
 use winapi::um::winuser::{
-    CallNextHookEx, GetMessageW, SetWindowsHookExW, UnhookWindowsHookEx,
-    KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN,
-    WM_SYSKEYUP,
+    CallNextHookEx, GetMessageW, SetWindowsHookExW, UnhookWindowsHookEx, KBDLLHOOKSTRUCT, MSG,
+    WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 // LLKHF_* constants — winapi 0.3 does not expose these; values from
@@ -145,9 +144,8 @@ static HOOK_CTX: Mutex<Option<Arc<HookContext>>> = Mutex::new(None);
 unsafe extern "system" fn hook_callback(code: i32, w_param: WPARAM, l_param: LPARAM) -> LRESULT {
     // Must always call CallNextHookEx — even on panic — so Windows keyboard
     // processing is never blocked by a TurboTalk crash.
-    let result = std::panic::catch_unwind(|| unsafe {
-        _hook_callback_impl(code, w_param, l_param)
-    });
+    let result =
+        std::panic::catch_unwind(|| unsafe { _hook_callback_impl(code, w_param, l_param) });
     match result {
         Ok(ret) => ret,
         Err(_) => {
@@ -287,9 +285,8 @@ pub fn spawn(
         // Install the low-level keyboard hook.
         // dwThreadId = 0 (global hook); hmod = NULL since the hook proc
         // lives in our own module.
-        let hook = unsafe {
-            SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_callback), 0 as HINSTANCE, 0)
-        };
+        let hook =
+            unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_callback), 0 as HINSTANCE, 0) };
 
         if hook.is_null() {
             tracing::error!("[hotkey] SetWindowsHookExW(WH_KEYBOARD_LL) failed");
@@ -309,7 +306,7 @@ pub fn spawn(
         loop {
             let ret = unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) };
             match ret {
-                0 => break,                         // WM_QUIT
+                0 => break, // WM_QUIT
                 -1 => {
                     tracing::error!("[hotkey] GetMessageW returned -1");
                     break;
@@ -321,7 +318,9 @@ pub fn spawn(
         // ── Cleanup ──────────────────────────────────────────────────────
         let hook_ptr = HOOK_HANDLE.load(Ordering::Relaxed) as HHOOK;
         if !hook_ptr.is_null() {
-            unsafe { UnhookWindowsHookEx(hook_ptr); }
+            unsafe {
+                UnhookWindowsHookEx(hook_ptr);
+            }
         }
         *HOOK_CTX.lock() = None;
         LISTENER_ALIVE.store(false, Ordering::Relaxed);
@@ -341,7 +340,10 @@ pub fn update_hotkey_vk(key_name: &str, cancel_on_esc: bool, cancel_on_hold: boo
     CANCEL_ON_HOLD.store(cancel_on_hold, Ordering::Relaxed);
     tracing::info!(
         "[hotkey] updated hotkey — key={} vk=0x{:02X} cancel_on_esc={} cancel_on_hold={}",
-        key_name, vk, cancel_on_esc, cancel_on_hold,
+        key_name,
+        vk,
+        cancel_on_esc,
+        cancel_on_hold,
     );
     if vks.is_empty() {
         tracing::warn!("[hotkey] unknown hotkey key {:?} on Windows", key_name);

@@ -430,9 +430,13 @@ pub fn position_main_window_on_cursor_monitor(app: &AppHandle) {
          scale={:.2} → win logical=({:.0},{:.0})",
         cursor.x / primary_scale,
         cursor.y / primary_scale,
-        mx, my, mw, mh,
+        mx,
+        my,
+        mw,
+        mh,
         scale,
-        x, y,
+        x,
+        y,
     );
     let _ = win.set_position(LogicalPosition::new(x, y));
     ensure_main_webview_window_visible(&win);
@@ -575,6 +579,8 @@ fn main_window_visible_geometry(
     ))
 }
 
+// Plain rectangle geometry; a struct would add noise for a pure helper.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn intersection_area(
     ax: i32,
     ay: i32,
@@ -594,6 +600,7 @@ pub(crate) fn intersection_area(
     w * h
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn clamp_window_position_to_work_area(
     x: i32,
     y: i32,
@@ -695,5 +702,3 @@ pub fn center_window_on_cursor_monitor(win: &WebviewWindow, window_w: f64, windo
     let _ = win.set_position(LogicalPosition::new(x, y));
     true
 }
-
-
