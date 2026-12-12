@@ -1211,10 +1211,11 @@ impl AudioCapture {
         // ONNX session an unbounded buffer — beyond the cap we fall back to
         // the segments+tail assembly.
         const FULL_CAPTURE_MAX_SECS: usize = 120;
-        let full_capture_wanted = matches!(
-            crate::settings::load().backend,
-            crate::settings::BackendFamily::Parakeet
-        );
+        // Live paste pastes segment text mid-recording, so the end-of-dictation
+        // re-transcription of the whole recording is off while it is enabled.
+        let cfg_now = crate::settings::load();
+        let full_capture_wanted = !cfg_now.live_paste
+            && matches!(cfg_now.backend, crate::settings::BackendFamily::Parakeet);
         let (trimmed, full_capture) = match result.full_trimmed.take() {
             Some(full)
                 if full_capture_wanted

@@ -87,6 +87,11 @@ pub struct Config {
     /// back to osascript on error). macOS only. Defaults off.
     #[serde(default)]
     pub native_paste_keystroke: bool,
+    /// Experimental: paste each complete sentence while still speaking instead
+    /// of one block at the end. Disables Parakeet's end-of-dictation
+    /// re-transcription. Defaults off.
+    #[serde(default)]
+    pub live_paste: bool,
     /// Write every dictation transcript, in plaintext, to the local
     /// `transcripts.*.log` debug files. Opt-in; defaults off.
     #[serde(default)]
@@ -398,6 +403,7 @@ impl Default for Config {
             pause_media_on_dictate: true,
             restore_clipboard: true,
             native_paste_keystroke: false,
+            live_paste: false,
             log_transcripts: false,
         }
     }
@@ -933,6 +939,13 @@ pub fn save(cfg: &Config) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_paste_defaults_off() {
+        assert!(!Config::default().live_paste);
+        let cfg: Config = toml::from_str("").unwrap();
+        assert!(!cfg.live_paste);
+    }
 
     #[test]
     fn native_paste_keystroke_defaults_off() {

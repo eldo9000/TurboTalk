@@ -20,6 +20,7 @@ mod controllers;
 mod dictation;
 mod effects;
 mod lifecycle;
+pub(crate) mod live_paste;
 
 use controllers::Controller;
 pub(crate) use effects::{play_chime, ChimeEvent};

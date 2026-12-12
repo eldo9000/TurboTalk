@@ -154,6 +154,11 @@ pub(super) static CURRENT_SEG_TRANSCRIBER: parking_lot::Mutex<
     Option<crate::transcribe::SegmentTranscriber>,
 > = parking_lot::Mutex::new(None);
 
+/// Live-paste worker for the current job (only when `Config::live_paste` is
+/// on). Taken by `ptt_up` to finish it, or by `trigger_cancel` to stop it.
+pub(super) static CURRENT_LIVE_PASTER: parking_lot::Mutex<Option<super::live_paste::LivePaster>> =
+    parking_lot::Mutex::new(None);
+
 /// Hold-to-cancel: how long the trigger key must be held during a busy
 /// recorder before the gesture fires. Longer than typical tap-to-toggle
 /// latency so a normal toggle stop never trips the cancel.
@@ -233,6 +238,10 @@ pub(super) fn trigger_cancel(recorder: &Arc<Recorder>, tray_icon: &TrayIcon, app
         return;
     }
     CANCEL_EPOCH.fetch_add(1, Ordering::SeqCst);
+    // Stop live pasting synchronously, before anything else can type more.
+    if let Some(live) = CURRENT_LIVE_PASTER.lock().as_ref() {
+        live.cancel();
+    }
     play_chime(app, ChimeEvent::Cancel);
     let rec = recorder.clone();
     let tray = tray_icon.clone();
@@ -244,6 +253,7 @@ pub(super) fn trigger_cancel(recorder: &Arc<Recorder>, tray_icon: &TrayIcon, app
         // join). The worker will exit on its own once the segment channel
         // closes; we don't need its results.
         let _ = CURRENT_SEG_TRANSCRIBER.lock().take();
+        let _ = CURRENT_LIVE_PASTER.lock().take();
         tray::set_tray_icon(&tray, TrayState::Idle);
         emit_critical(&app, "recording-cancelled", ());
         // If cancel killed the whisper-server (Transcribing → Ready path),

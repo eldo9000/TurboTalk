@@ -323,6 +323,12 @@ export type Config = {
 	 */
 	native_paste_keystroke?: boolean,
 	/**
+	 *  Experimental: paste each complete sentence while still speaking instead
+	 *  of one block at the end. Disables Parakeet's end-of-dictation
+	 *  re-transcription. Defaults off.
+	 */
+	live_paste?: boolean,
+	/**
 	 *  Write every dictation transcript, in plaintext, to the local
 	 *  `transcripts.*.log` debug files. Opt-in; defaults off.
 	 */

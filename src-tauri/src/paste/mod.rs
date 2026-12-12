@@ -160,6 +160,106 @@ pub fn paste(text: &str, app: &tauri::AppHandle) -> anyhow::Result<bool> {
     }
 }
 
+// ── Live paste (mid-recording) ──────────────────────────────────────────────
+//
+// Live paste runs while the user may still be physically holding the hotkey
+// modifier, so it only uses methods that are immune to held modifiers: AX
+// attribute injection, or a native CGEventPost Cmd+V with the Command flag
+// set explicitly (regardless of `native_paste_keystroke`). It NEVER falls
+// back to osascript; on failure the caller stops live pasting and the
+// end-of-dictation path pastes the rest.
+
+/// Clipboard state shared by all live chunks of one job: the user's clipboard
+/// is snapshotted once before the first clipboard-tier chunk and restored once
+/// at the end of the job.
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+pub struct LiveClipboard {
+    snapshot: Option<clipboard::native::PasteboardSnapshot>,
+    /// True once any chunk went through the clipboard tier.
+    used: bool,
+}
+
+/// Paste one live chunk. `Err` means "no safe method worked for this chunk";
+/// nothing has been typed in that case.
+#[cfg(target_os = "macos")]
+pub fn paste_live(
+    text: &str,
+    app: &tauri::AppHandle,
+    clip: &mut LiveClipboard,
+) -> anyhow::Result<()> {
+    if !accessibility_trusted() {
+        anyhow::bail!("Accessibility not trusted; no safe live paste method");
+    }
+    if let Ok(Some(())) = ax_inject::try_inject(text) {
+        return Ok(());
+    }
+    // Tier 2: clipboard + native Cmd+V (explicit Command flag).
+    let v_keycode = dispatch_native(app, synthetic_keys::resolve_v_keycode)?;
+    if !clip.used && crate::settings::load().restore_clipboard {
+        clip.snapshot = dispatch_native(app, clipboard::native::snapshot).ok();
+    }
+    clip.used = true;
+    let owned = text.to_string();
+    dispatch_native(app, move || clipboard::native::write_text(&owned))?;
+    if let Some(snapshot) = clip.snapshot.as_mut() {
+        // Guard against our own write, not just external changes.
+        if let Ok(cc) = dispatch_native(app, clipboard::native::current_change_count) {
+            snapshot.change_count = cc;
+        }
+    }
+    synthetic_keys::post_cmd_v_native(v_keycode)?;
+    // Give the target app time to read the pasteboard before the next write.
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    Ok(())
+}
+
+/// Restore the user's clipboard once, at the end of a live-paste job.
+#[cfg(target_os = "macos")]
+pub fn live_restore(app: &tauri::AppHandle, clip: &mut LiveClipboard) {
+    if !clip.used {
+        return;
+    }
+    // Same grace period as the normal Tier 2 path: slow apps read late.
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    if let Some(snapshot) = clip.snapshot.take() {
+        match dispatch_native(app, move || {
+            clipboard::native::restore_if_untouched(&snapshot)
+        }) {
+            Ok(true) => tracing::info!("[live-paste] clipboard restored"),
+            Ok(false) => tracing::warn!("[live-paste] clipboard changed, restore skipped"),
+            Err(e) => tracing::warn!("[live-paste] clipboard restore error: {e}"),
+        }
+    }
+}
+
+/// Frontmost app, queried on the main thread (NSWorkspace requirement).
+#[cfg(target_os = "macos")]
+pub fn frontmost_app_on_main(app: &tauri::AppHandle) -> Option<String> {
+    dispatch_native(app, || Ok(frontmost_app())).ok().flatten()
+}
+
+#[cfg(not(target_os = "macos"))]
+#[derive(Default)]
+pub struct LiveClipboard;
+
+#[cfg(not(target_os = "macos"))]
+pub fn paste_live(
+    _text: &str,
+    _app: &tauri::AppHandle,
+    _clip: &mut LiveClipboard,
+) -> anyhow::Result<()> {
+    anyhow::bail!("live paste is only supported on macOS")
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn live_restore(_app: &tauri::AppHandle, _clip: &mut LiveClipboard) {}
+
+#[cfg(not(target_os = "macos"))]
+pub fn frontmost_app_on_main(_app: &tauri::AppHandle) -> Option<String> {
+    None
+}
+
 /// Send Cmd+V: native CGEventPost when `native_paste_keystroke` is on (falling
 /// back to osascript on any error), osascript otherwise.
 #[cfg(target_os = "macos")]

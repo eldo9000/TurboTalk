@@ -1701,11 +1701,18 @@ struct SegPreview {
     text: String,
 }
 
+/// Optional per-segment result hook (live paste): `(index, Some(text))` for a
+/// transcribed segment, `(index, None)` for one that failed. Sent in index
+/// order by the (sequential) worker; dropped when the worker exits, which
+/// closes the receiving end.
+pub type SegmentResultTx = crossbeam_channel::Sender<(usize, Option<String>)>;
+
 fn seg_transcriber_worker(
     seg_rx: crossbeam_channel::Receiver<crate::audio_finalizer::SegmentEmit>,
     results: std::sync::Arc<Mutex<std::collections::BTreeMap<usize, String>>>,
     failed: std::sync::Arc<Mutex<FailedSegments>>,
     app: Option<tauri::AppHandle>,
+    result_tx: Option<SegmentResultTx>,
 ) {
     while let Ok(seg) = seg_rx.recv() {
         tracing::info!(
@@ -1715,9 +1722,11 @@ fn seg_transcriber_worker(
             seg.samples.len() as f32 / 16_000.0,
         );
         let index = seg.index;
+        let mut did_fail = false;
         let text = match transcribe_segment_samples(index, &seg.samples) {
             Some(t) => t,
             None => {
+                did_fail = true;
                 // Keep the audio; join_segments() retries before assembly.
                 failed
                     .lock()
@@ -1741,6 +1750,9 @@ fn seg_transcriber_worker(
                     },
                 );
             }
+        }
+        if let Some(tx) = result_tx.as_ref() {
+            let _ = tx.send((index, if did_fail { None } else { Some(text.clone()) }));
         }
         results
             .lock()
@@ -1768,6 +1780,7 @@ impl SegmentTranscriber {
     pub fn start(
         seg_rx: crossbeam_channel::Receiver<crate::audio_finalizer::SegmentEmit>,
         app: Option<tauri::AppHandle>,
+        result_tx: Option<SegmentResultTx>,
     ) -> Self {
         let results = std::sync::Arc::new(Mutex::new(std::collections::BTreeMap::new()));
         let results_clone = results.clone();
@@ -1775,7 +1788,9 @@ impl SegmentTranscriber {
         let failed_clone = failed.clone();
         let worker = std::thread::Builder::new()
             .name("turbotalk-seg-transcriber".into())
-            .spawn(move || seg_transcriber_worker(seg_rx, results_clone, failed_clone, app))
+            .spawn(move || {
+                seg_transcriber_worker(seg_rx, results_clone, failed_clone, app, result_tx)
+            })
             .expect("spawn segment transcriber worker");
         Self {
             worker: Some(worker),
@@ -1793,12 +1808,25 @@ impl SegmentTranscriber {
     ///
     /// **Must be called after `StreamingFinalizer::finish()`** so the segment
     /// channel is closed and the worker thread can exit cleanly.
-    pub fn join_segments(mut self) -> String {
+    pub fn join_segments(self) -> String {
+        self.join_segments_from(0)
+    }
+
+    /// Like `join_segments`, but only segments with index >= `first_index`
+    /// (live paste already typed the earlier ones). Earlier failed segments
+    /// are not retried.
+    pub fn join_segments_from(mut self, first_index: usize) -> String {
         if let Some(h) = self.worker.take() {
             let _ = h.join();
         }
-        let texts = std::mem::take(&mut *self.results.lock().unwrap_or_else(|e| e.into_inner()));
-        let failed = std::mem::take(&mut *self.failed.lock().unwrap_or_else(|e| e.into_inner()));
+        let mut texts =
+            std::mem::take(&mut *self.results.lock().unwrap_or_else(|e| e.into_inner()));
+        let mut failed =
+            std::mem::take(&mut *self.failed.lock().unwrap_or_else(|e| e.into_inner()));
+        if first_index > 0 {
+            texts = texts.split_off(&first_index);
+            failed = failed.split_off(&first_index);
+        }
         let n_failed = failed.len();
         let (text, gaps) = assemble_segments(texts, failed, |i, samples| {
             tracing::warn!("[seg-transcriber] join: re-trying failed segment {i}");

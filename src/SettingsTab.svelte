@@ -25,6 +25,7 @@
     cfgPauseMediaOnDictate = $bindable(),
     cfgRestoreClipboard = $bindable(),
     cfgNativePasteKeystroke = $bindable(false),
+    cfgLivePaste = $bindable(false),
     cfgLogTranscripts = $bindable(false),
     ZOOM_LEVELS = [],
     zoomIdx = $bindable(),
@@ -164,6 +165,19 @@
           onclick={() => { cfgNativePasteKeystroke = false; onSaveSettings(); }}
           class={seg(!cfgNativePasteKeystroke, 1, 2)}
           data-tip="Use osascript for Cmd+V (default)">Disabled</button>
+      </div>
+    </div>
+    <div class="tt-row tt-row-field" data-tip="Pastes each finished sentence while you are still talking. Text already pasted stays if you cancel. Turns off the end-of-dictation re-transcription (Parakeet), so punctuation can be slightly rougher. Text after the last sentence waits for more speech or the end">
+      <span class="tt-lbl">Live paste: type sentences as you speak (experimental)</span>
+      <div class="tt-seg tt-setting-seg">
+        <button
+          onclick={() => { cfgLivePaste = true; onSaveSettings(); }}
+          class={seg(cfgLivePaste, 0, 2)}
+          data-tip="Paste complete sentences during dictation; cancel cannot undo them; disables Parakeet re-transcription">Enabled</button>
+        <button
+          onclick={() => { cfgLivePaste = false; onSaveSettings(); }}
+          class={seg(!cfgLivePaste, 1, 2)}
+          data-tip="Paste once when dictation ends (default)">Disabled</button>
       </div>
     </div>
     <div class="tt-row tt-row-field" data-tip="Write dictated text to a local log file. Off by default; for debugging only">

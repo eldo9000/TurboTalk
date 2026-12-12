@@ -223,9 +223,19 @@ pub(super) fn ptt_down(recorder: &Arc<Recorder>, tray_icon: &TrayIcon, app: &App
         // The receiver was installed in AudioCapture during start(); taking
         // it here transfers ownership to SegmentTranscriber.
         if let Some(seg_rx) = rec.take_segment_receiver() {
+            // Opt-in live paste: a dedicated thread receives in-order segment
+            // results and pastes finished sentences while recording.
+            let live_tx = if crate::settings::load().live_paste {
+                let (paster, tx) = super::live_paste::LivePaster::start(app.clone());
+                *CURRENT_LIVE_PASTER.lock() = Some(paster);
+                Some(tx)
+            } else {
+                None
+            };
             *CURRENT_SEG_TRANSCRIBER.lock() = Some(crate::transcribe::SegmentTranscriber::start(
                 seg_rx,
                 Some(app.clone()),
+                live_tx,
             ));
         }
 
@@ -355,16 +365,24 @@ fn bail_out(
 /// the lifecycle. Shared by the normal and salvaged completion paths.
 /// Callers must gate on empty-text and post-cleanup cancel windows
 /// before calling.
+#[allow(clippy::too_many_arguments)] // one cohesive end-of-job hand-off
 fn paste_and_teardown(
     rec: &Recorder,
     tray: &TrayIcon,
     app: &AppHandle,
     final_text: &str,
+    live_prefix: &str,
     cancel_epoch_at_stop: u64,
     job_id_opt: Option<u64>,
     focus_at_start: &Option<String>,
 ) {
-    emit_critical(app, "transcript", final_text.to_string());
+    // `final_text` is only the part not live-pasted; the transcript event
+    // (history, overlay) carries the full dictation.
+    emit_critical(
+        app,
+        "transcript",
+        super::live_paste::compose_full(live_prefix, final_text),
+    );
 
     // Cleaning → Pasting
     if rec.begin_pasting().is_err() {
@@ -431,7 +449,7 @@ fn paste_and_teardown(
             true,
         );
     }
-    let paste_text = format!("{} ", final_text);
+    let paste_text = super::live_paste::compose_paste(live_prefix, final_text);
     crate::diagnostic_log::emergency_trace(format!(
         "[paste] start job_id={job_id_opt:?} chars={}",
         final_text.chars().count()
@@ -559,6 +577,7 @@ pub(super) fn ptt_up_impl(
                 // Wav arm to assemble concurrent segment results with the tail.
                 // Dropped automatically (joining its worker) in Discard / Err arms.
                 let seg_transcriber_opt = CURRENT_SEG_TRANSCRIBER.lock().take();
+                let live_paster_opt = CURRENT_LIVE_PASTER.lock().take();
 
                 // We are now in `FinalizingAudio` per recorder contract.
                 tray::set_tray_icon(&tray, TrayState::Transcribing);
@@ -624,9 +643,31 @@ pub(super) fn ptt_up_impl(
                 // already contains the segments' audio, so their text is
                 // preview-only — join the worker to reap it, discard the
                 // text.
-                let seg_text_all = seg_transcriber_opt
-                    .map(|st| st.join_segments())
+                //
+                // Live paste: wait for the paster to drain (the worker exiting
+                // closes its channel), then take only the segments it did not
+                // consume. `live_pending` is consumed-but-unpasted text. With
+                // live paste off all of this is empty / index 0 (unchanged).
+                let live_outcome = live_paster_opt.map(|l| l.finish());
+                let first_idx = live_outcome.as_ref().map_or(0, |o| o.next_index);
+                let live_prefix = live_outcome
+                    .as_ref()
+                    .map(|o| o.pasted_clean.clone())
                     .unwrap_or_default();
+                let live_pending = live_outcome
+                    .as_ref()
+                    .map(|o| o.pending.clone())
+                    .unwrap_or_default();
+                let live_pasted_raw = live_outcome
+                    .as_ref()
+                    .map(|o| o.pasted_raw.clone())
+                    .unwrap_or_default();
+                let seg_text_all = super::live_paste::join_nonempty(
+                    &live_pending,
+                    &seg_transcriber_opt
+                        .map(|st| st.join_segments_from(first_idx))
+                        .unwrap_or_default(),
+                );
                 let seg_text = if full_capture {
                     if !seg_text_all.is_empty() {
                         tracing::info!(
@@ -655,7 +696,22 @@ pub(super) fn ptt_up_impl(
                 //                                   ^assembled   ^rejection                 ^seg_part   ^tail_part
                 let transcribe_result: anyhow::Result<TranscribeResult> = match tail_result {
                     Ok(outcome) => {
-                        let tail_text = outcome.text;
+                        let mut tail_text = outcome.text;
+                        // Batch-fallback recording: the tail is the WHOLE
+                        // recording, part of which was already live-pasted.
+                        if full_capture && !live_pasted_raw.is_empty() {
+                            match super::live_paste::strip_pasted_prefix(
+                                &tail_text,
+                                &live_pasted_raw,
+                            ) {
+                                Some(rest) => tail_text = rest,
+                                None => tracing::warn!(
+                                    "[live-paste job_id={:?}] whole-recording text does not \
+                                     start with the live-pasted text; pasting it all",
+                                    job_id_opt
+                                ),
+                            }
+                        }
                         let parts: Vec<&str> = [seg_text.as_str(), tail_text.as_str()]
                             .into_iter()
                             .filter(|s| !s.is_empty())
@@ -772,7 +828,7 @@ pub(super) fn ptt_up_impl(
                             job_id_opt,
                             final_text.chars().count()
                         );
-                        if final_text.is_empty() {
+                        if final_text.is_empty() && live_prefix.is_empty() {
                             tracing::info!(
                                 "[cleanup   job_id={:?}] empty final transcript — skipping paste",
                                 job_id_opt
@@ -796,6 +852,7 @@ pub(super) fn ptt_up_impl(
                             &tray,
                             &app,
                             &final_text,
+                            &live_prefix,
                             cancel_epoch_at_stop,
                             job_id_opt,
                             &focus_at_start,
@@ -831,6 +888,7 @@ pub(super) fn ptt_up_impl(
                 ));
                 let focus_at_start: Option<String> = FOCUS_AT_START.lock().take().flatten();
                 let seg_transcriber_opt = CURRENT_SEG_TRANSCRIBER.lock().take();
+                let live_paster_opt = CURRENT_LIVE_PASTER.lock().take();
 
                 // Tail-empty recovery: when a silence-boundary segment cut
                 // takes all the audio just before stop(), the tail has 0
@@ -851,7 +909,22 @@ pub(super) fn ptt_up_impl(
                             emit_stage(&app, job_id, "transcribing");
                         }
 
-                        let seg_text = st.join_segments(); // blocks; channel already closed by stop()
+                        // Blocks; channel already closed by stop(). With live
+                        // paste, only segments it did not consume are left.
+                        let live_outcome = live_paster_opt.map(|l| l.finish());
+                        let first_idx = live_outcome.as_ref().map_or(0, |o| o.next_index);
+                        let live_prefix = live_outcome
+                            .as_ref()
+                            .map(|o| o.pasted_clean.clone())
+                            .unwrap_or_default();
+                        let live_pending = live_outcome
+                            .as_ref()
+                            .map(|o| o.pending.clone())
+                            .unwrap_or_default();
+                        let seg_text = super::live_paste::join_nonempty(
+                            &live_pending,
+                            &st.join_segments_from(first_idx),
+                        );
 
                         // If the user pressed record again while we were
                         // blocked, ptt-down already set the overlay back to
@@ -868,7 +941,7 @@ pub(super) fn ptt_up_impl(
                             return;
                         }
 
-                        if !seg_text.is_empty() {
+                        if !seg_text.is_empty() || !live_prefix.is_empty() {
                             let final_text = crate::cleanup::process(&seg_text);
 
                             // Re-check: a new job may have started during process.
@@ -884,7 +957,7 @@ pub(super) fn ptt_up_impl(
                                 return;
                             }
 
-                            if final_text.is_empty() {
+                            if final_text.is_empty() && live_prefix.is_empty() {
                                 emit_critical(&app, "recording-discarded", "empty-final-text");
                                 play_chime(&app, ChimeEvent::Finish);
                             } else {
@@ -906,7 +979,11 @@ pub(super) fn ptt_up_impl(
                                 // entry (same as `transcript`). A distinct event
                                 // name is kept so the overlay can still differentiate
                                 // recovery from a normal finish.
-                                emit_critical(&app, "recording-recovered", final_text.clone());
+                                emit_critical(
+                                    &app,
+                                    "recording-recovered",
+                                    super::live_paste::compose_full(&live_prefix, &final_text),
+                                );
                                 if let Some(job_id) = job_id_opt {
                                     emit_stage(&app, job_id, "pasting");
                                 }
@@ -946,7 +1023,8 @@ pub(super) fn ptt_up_impl(
                                         true,
                                     );
                                 }
-                                let paste_text = format!("{} ", final_text);
+                                let paste_text =
+                                    super::live_paste::compose_paste(&live_prefix, &final_text);
                                 crate::diagnostic_log::emergency_trace(format!(
                                     "[paste] seg-recovery start job_id={job_id_opt:?} chars={}",
                                     final_text.chars().count()
