@@ -7,20 +7,20 @@
 // The audio pipeline has two threads of execution after this lands:
 //
 //   1. cpal callback thread (owned by CoreAudio)
-//      Allowed operations: append the new sample slice to the shared
-//      `samples: Arc<Mutex<Vec<f32>>>` buffer, update the level meter
-//      atomic. Nothing else. No allocations beyond what `extend_from_slice`
-//      does on the existing Vec; no channel sends; no DSP.
+//      Allowed operations: push the new sample slice into the pre-allocated
+//      lock-free SPSC ring (`rtrb`), feed the pre-roll ring, update the
+//      level meter atomic. Nothing else. No allocation, no channel sends,
+//      no DSP.
 //
 //   2. capture-feeder thread (spawned in `AudioCapture::start`)
-//      Periodically (every ~10 ms) snapshots the appended-but-not-yet-
-//      processed tail of `samples` and ships it to the streaming worker
-//      via a bounded `crossbeam-channel` queue. Owns the cursor `processed`
-//      that tracks where the worker has been fed up to. If the channel is
-//      full, it drops the chunk on its own side (capture-side), which is
-//      *also* fine — the streaming worker is opportunistic; the canonical
-//      audio buffer is still `samples`. In practice we size the channel
-//      large enough that this never trips.
+//      Periodically (every ~10 ms) pops whatever is in the ring, appends it
+//      to `samples_accum` (the canonical full recording for the batch
+//      fallback) and ships it to the streaming worker via a bounded
+//      `crossbeam-channel` queue. If the channel is full, it drops the chunk
+//      on its own side (capture-side) and counts the drop; stop() then
+//      discards the streaming result and rebuilds from `samples_accum`
+//      (batch path), so a drop never costs audio. In practice we size the
+//      channel large enough that this never trips.
 //
 //   3. finalizer worker thread (spawned in `StreamingFinalizer::start`)
 //      Owns the chunked `rubato::FftFixedIn` resampler and the streaming

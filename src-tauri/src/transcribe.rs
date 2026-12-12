@@ -46,7 +46,7 @@ const GARBAGE_NON_LETTER_RATIO: f64 = 0.30;
 const GARBAGE_ENTROPY_RATIO: f64 = 0.55;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -115,7 +115,7 @@ impl RejectReason {
     }
 }
 
-/// Outcome of `TranscriptionWorker::transcribe`. Either a clean transcript or
+/// Outcome of `WhisperBackend::transcribe`. Either a clean transcript or
 /// a detected-garbage rejection that the caller must not paste.
 pub struct TranscriptOutcome {
     /// The raw transcript text (always present, even on rejection — callers
@@ -574,12 +574,16 @@ pub trait TranscriptionBackend: Send + Sync {
     /// writes to a temp file and delegates to `transcribe`. Override for
     /// backends that can work with bytes directly.
     fn transcribe_bytes(&self, wav_bytes: &[u8]) -> anyhow::Result<TranscriptOutcome> {
-        let path = std::env::temp_dir().join("turbotalk-bytes-fallback.wav");
-        std::fs::write(&path, wav_bytes)
+        // Unique temp file (removed on drop) so concurrent callers never share
+        // or clobber one fixed path.
+        let mut tmp = tempfile::Builder::new()
+            .prefix("turbotalk-bytes-")
+            .suffix(".wav")
+            .tempfile()
+            .map_err(|e| anyhow::anyhow!("failed to create temp WAV for bytes fallback: {}", e))?;
+        std::io::Write::write_all(&mut tmp, wav_bytes)
             .map_err(|e| anyhow::anyhow!("failed to write temp WAV for bytes fallback: {}", e))?;
-        let result = self.transcribe(&path);
-        let _ = std::fs::remove_file(&path);
-        result
+        self.transcribe(tmp.path())
     }
 
     /// Transcribe bytes without the configured vocabulary prompt. Streaming
@@ -667,13 +671,7 @@ fn build_backend(
 /// so `abort()` can kill the server from another thread without taking the
 /// coarser `spawn_lock`.
 ///
-/// `TranscriptionWorker` is a deprecated type alias kept for any tests or
-/// comments that still reference the old name. New code should use
-/// `WhisperBackend` directly.
 pub struct WhisperBackend {
-    /// whisper-server binary path. Validated at construction.
-    #[allow(dead_code)]
-    bin: PathBuf,
     /// Canonicalized model path. Validated at construction; lives inside
     /// `data_dir()/models/`.
     model: PathBuf,
@@ -693,12 +691,9 @@ pub struct WhisperBackend {
     /// audio_ctx sent per-request. 512 = ~10 s encoder window; benched at 63%
     /// faster than default (1500) across short/medium/long utterances.
     audio_ctx: u32,
+    /// Per-server stderr log (unique per spawn). Removed on drop.
+    stderr_log: Option<PathBuf>,
 }
-
-/// Deprecated alias for `WhisperBackend`. Used only in legacy doc comments and
-/// the single test that constructs a bare struct literal (see `abort_noop_when_idle`).
-#[allow(dead_code)]
-pub type TranscriptionWorker = WhisperBackend;
 
 /// Common response handler shared by `transcribe` and `transcribe_bytes`.
 /// Parses the JSON body, normalizes text, runs hallucination detection.
@@ -749,6 +744,19 @@ impl WhisperBackend {
     /// binary path and the model path eagerly, then spawns `whisper-server`
     /// and waits for it to become ready.
     pub fn from_config(cfg: &crate::settings::Config) -> anyhow::Result<Self> {
+        // The port is chosen by bind-then-drop, so another process can grab
+        // it before whisper-server binds. That shows up as an immediate child
+        // exit; retry once on a fresh port.
+        match Self::from_config_once(cfg) {
+            Err(e) if format!("{e:#}").contains("exited immediately") => {
+                tracing::warn!("[transcribe] whisper-server start failed ({e:#}) — retrying once");
+                Self::from_config_once(cfg)
+            }
+            other => other,
+        }
+    }
+
+    fn from_config_once(cfg: &crate::settings::Config) -> anyhow::Result<Self> {
         // Use "whisper-server" as the default configured bin name; the
         // find_whisper_server search resolves the actual path.
         let bin = find_whisper_server("whisper-server")?;
@@ -774,10 +782,20 @@ impl WhisperBackend {
         // Spawn whisper-server. It will load the model and start listening.
         // Stderr goes to a temp file so we can diagnose crashes without a
         // pipe-deadlock (Stdio::piped + never reading = blocked server).
-        let stderr_log = std::env::temp_dir().join("whisper-server-stderr.log");
-        let stderr_stdio = std::fs::File::create(&stderr_log)
-            .map(std::process::Stdio::from)
-            .unwrap_or_else(|_| std::process::Stdio::null());
+        // Unique per spawn (a fixed name was clobbered by concurrent/overlapping
+        // servers and is a symlink-clobber target in a shared temp dir).
+        let (stderr_stdio, stderr_log_path) = match tempfile::Builder::new()
+            .prefix("whisper-server-stderr-")
+            .suffix(".log")
+            .tempfile()
+            .and_then(|f| f.keep().map_err(|e| e.error))
+        {
+            Ok((file, path)) => (std::process::Stdio::from(file), Some(path)),
+            Err(_) => (std::process::Stdio::null(), None),
+        };
+        let stderr_log = stderr_log_path
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("<stderr discarded>"));
         // Canonicalize so `_NSGetExecutablePath` in the child returns the real
         // Homebrew path, not the binaries/ symlink. Combined with the
         // `find_whisper_server` search order (binaries/ before target/debug/),
@@ -853,7 +871,18 @@ impl WhisperBackend {
                 Ok(())
             });
         }
-        let mut child = cmd.spawn()?;
+        let child = cmd.spawn()?;
+        // If anything below bails, make sure the child does not outlive us.
+        struct KillOnDrop(Option<std::process::Child>);
+        impl Drop for KillOnDrop {
+            fn drop(&mut self) {
+                if let Some(mut c) = self.0.take() {
+                    let _ = c.kill();
+                    let _ = c.wait();
+                }
+            }
+        }
+        let mut child = KillOnDrop(Some(child));
 
         // Responsive readiness poll instead of a flat 500ms sleep.
         // Check every 50ms whether the server has either died (binary/signature/
@@ -864,7 +893,7 @@ impl WhisperBackend {
         for _ in 0..10 {
             std::thread::sleep(std::time::Duration::from_millis(50));
             // Did the process die immediately?
-            if let Ok(Some(status)) = child.try_wait() {
+            if let Some(Ok(Some(status))) = child.0.as_mut().map(|c| c.try_wait()) {
                 anyhow::bail!(
                     "whisper-server exited immediately (code {:?}) — check {}",
                     status.code(),
@@ -920,6 +949,16 @@ impl WhisperBackend {
                 ready = true;
                 break;
             }
+            // Keep watching the child for the whole wait: a crash after the
+            // first 500 ms (bad model, OOM, port taken) must fail now, not
+            // after 30 s of polling a dead port.
+            if let Some(Ok(Some(status))) = child.0.as_mut().map(|c| c.try_wait()) {
+                anyhow::bail!(
+                    "whisper-server exited during startup (code {:?}) — check {}",
+                    status.code(),
+                    stderr_log.display()
+                );
+            }
         }
         if !ready {
             anyhow::bail!(
@@ -930,14 +969,14 @@ impl WhisperBackend {
         tracing::info!("[transcribe] whisper-server ready on port {}", port);
 
         Ok(Self {
-            bin,
             model,
             vocabulary: cfg.cleanup.vocabulary.clone(),
             spawn_lock: Mutex::new(()),
-            server_child: parking_lot::Mutex::new(Some(child)),
+            server_child: parking_lot::Mutex::new(child.0.take()),
             server_port: port,
             http_client,
             audio_ctx: 512,
+            stderr_log: stderr_log_path,
         })
     }
 
@@ -980,8 +1019,8 @@ impl WhisperBackend {
             .file("file", wav)?
             // Anti-hallucination: temperature_inc=0 disables the temperature
             // fallback retry that produces "same phrase 3x" repetition output
-            // on short or silent audio. Mirrors the old whisper-cli config
-            // (commit 55cfa21) lost during the persistent-server transition.
+            // on short or silent audio. Mirrors the pre-server-transition
+            // config (commit 55cfa21).
             .text("temperature", "0.0")
             .text("temperature_inc", "0.0")
             .text("suppress_nst", "true")
@@ -1123,6 +1162,9 @@ impl Drop for WhisperBackend {
             let _ = child.wait();
             tracing::info!("[transcribe] whisper-server stopped");
         }
+        if let Some(log) = self.stderr_log.take() {
+            let _ = std::fs::remove_file(log);
+        }
     }
 }
 
@@ -1139,21 +1181,44 @@ impl Drop for WhisperBackend {
 /// mutex before the (potentially long) HTTP POST or kill() call.
 static WORKER: Mutex<Option<std::sync::Arc<dyn TranscriptionBackend>>> = Mutex::new(None);
 
+/// Bumped by every `abort_active()`. In-flight jobs snapshot it when they
+/// start and re-check before any retry / worker rebuild, so a cancelled job
+/// can never resurrect the server it was just killed for.
+static CANCEL_GEN: AtomicU64 = AtomicU64::new(0);
+
+/// Bumped by every `invalidate_worker()`. A background build that finishes
+/// after an invalidation (model switch, abort) must not be cached.
+static INVALIDATE_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+/// Serializes backend builds (5-10 s) without holding `WORKER`, so
+/// `abort_active` / `invalidate_worker` / readers never block behind a build.
+static BUILD_LOCK: Mutex<()> = Mutex::new(());
+
 /// Abort the in-flight whisper-server subprocess. Called by `Recorder::cancel()`
-/// when a cancel is triggered while in `Transcribing` state.
-/// After killing the server, the cached worker is invalidated so the next
-/// dictation rebuilds it (and thus restarts the server).
+/// when a cancel is triggered while in `Transcribing` state (never while the
+/// recorder state lock is held). After killing the server, the cached worker
+/// is invalidated so the next dictation rebuilds it.
 pub fn abort_active() {
-    let slot = WORKER.lock().unwrap_or_else(|e| e.into_inner());
-    let should_invalidate = if let Some(worker) = &*slot {
-        worker.abort();
-        worker.invalidate_after_abort()
-    } else {
-        false
-    };
-    drop(slot); // release WORKER lock before calling invalidate_worker
-    if should_invalidate {
-        invalidate_worker();
+    CANCEL_GEN.fetch_add(1, Ordering::SeqCst);
+    // Clone the Arc and release WORKER before the (blocking) kill.
+    let current = WORKER.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let Some(worker) = current else { return };
+    worker.abort();
+    if worker.invalidate_after_abort() {
+        // Only drop the slot if it still holds the worker we just killed; a
+        // newer dictation may already have installed a fresh one.
+        let mut slot = WORKER.lock().unwrap_or_else(|e| e.into_inner());
+        if slot
+            .as_ref()
+            .is_some_and(|w| std::sync::Arc::ptr_eq(w, &worker))
+        {
+            *slot = None;
+            INVALIDATE_EPOCH.fetch_add(1, Ordering::SeqCst);
+            READY.store(false, Ordering::Release);
+            PREWARM_FAILED.store(false, Ordering::Release);
+            PREWARM_IN_FLIGHT.store(false, Ordering::Release);
+            tracing::info!("[transcribe] worker invalidated (abort)");
+        }
     }
 }
 
@@ -1169,6 +1234,7 @@ pub fn invalidate_worker() {
     if slot.is_some() {
         tracing::info!("[transcribe] worker invalidated");
     }
+    INVALIDATE_EPOCH.fetch_add(1, Ordering::SeqCst);
     *slot = None;
     READY.store(false, Ordering::Release);
     PREWARM_FAILED.store(false, Ordering::Release);
@@ -1200,28 +1266,45 @@ pub(crate) fn expected_backend_identity(cfg: &crate::settings::Config) -> String
 
 /// Get-or-build the backend against the current settings snapshot. If the
 /// cached backend's `model_identity()` differs from the configured backend,
-/// it is dropped and rebuilt. Returns an `Arc<dyn TranscriptionBackend>` so
-/// the spawn call can drop the outer mutex before the transcribe call.
+/// it is rebuilt. Returns an `Arc<dyn TranscriptionBackend>` so the transcribe
+/// call can run without any lock held.
+///
+/// The (slow) build runs under `BUILD_LOCK` only; `WORKER` is held just long
+/// enough to read or install the result.
 fn worker_for(
     cfg: &crate::settings::Config,
 ) -> anyhow::Result<std::sync::Arc<dyn TranscriptionBackend>> {
-    let mut slot = WORKER.lock().unwrap_or_else(|e| e.into_inner());
-
     let configured_identity = expected_backend_identity(cfg);
-    let cached_matches = match &*slot {
-        Some(w) => w.model_identity() == configured_identity,
-        None => false,
+    let cached = || {
+        let slot = WORKER.lock().unwrap_or_else(|e| e.into_inner());
+        slot.as_ref()
+            .filter(|w| w.model_identity() == configured_identity)
+            .cloned()
     };
 
-    if cached_matches {
-        return Ok(slot.as_ref().unwrap().clone());
+    if let Some(w) = cached() {
+        return Ok(w);
     }
 
+    let _build = BUILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // Someone else may have finished the same build while we waited.
+    if let Some(w) = cached() {
+        return Ok(w);
+    }
+
+    let epoch = INVALIDATE_EPOCH.load(Ordering::SeqCst);
     let fresh = build_backend(cfg)?;
     tracing::info!(
         "[transcribe] backend built — model identity: {}",
         fresh.model_identity()
     );
+    let mut slot = WORKER.lock().unwrap_or_else(|e| e.into_inner());
+    if INVALIDATE_EPOCH.load(Ordering::SeqCst) != epoch {
+        // Invalidated (model switch / abort) while building: hand the backend
+        // to this caller but do not cache it.
+        tracing::warn!("[transcribe] worker invalidated during build — not caching");
+        return Ok(fresh);
+    }
     *slot = Some(fresh.clone());
     READY.store(true, Ordering::Release);
     PREWARM_FAILED.store(false, Ordering::Release);
@@ -1283,24 +1366,35 @@ pub fn kill_orphans() {
     // resolution fails (binaries dir missing, etc.) — in that case
     // there's nothing to kill anyway.
     #[cfg(not(target_os = "windows"))]
-    let pattern = find_whisper_server("whisper-server")
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| "whisper-server".to_string());
-
-    #[cfg(not(target_os = "windows"))]
     {
-        let result = std::process::Command::new("pkill")
-            .args(["-f", &pattern])
-            .output();
-        match result {
-            Ok(out) if out.status.success() => {
-                tracing::info!(
-                    "[transcribe] kill_orphans: terminated leftover whisper-server (pattern: {})",
-                    pattern
-                );
+        // The child is spawned from the canonicalized path (see
+        // `from_config`), so its argv[0] is the real path, not the
+        // `binaries/` symlink find_whisper_server returns. Match both.
+        let mut patterns: Vec<String> = Vec::new();
+        match find_whisper_server("whisper-server") {
+            Ok(p) => {
+                if let Ok(canon) = std::fs::canonicalize(&p) {
+                    patterns.push(canon.to_string_lossy().into_owned());
+                }
+                patterns.push(p.to_string_lossy().into_owned());
             }
-            Ok(_) => {} // exit 1 = no matching process, normal case
-            Err(e) => tracing::warn!("[transcribe] kill_orphans: pkill failed: {}", e),
+            Err(_) => patterns.push("whisper-server".to_string()),
+        }
+        patterns.dedup();
+        for pattern in patterns {
+            let result = std::process::Command::new("pkill")
+                .args(["-f", &pattern])
+                .output();
+            match result {
+                Ok(out) if out.status.success() => {
+                    tracing::info!(
+                        "[transcribe] kill_orphans: terminated leftover whisper-server (pattern: {})",
+                        pattern
+                    );
+                }
+                Ok(_) => {} // exit 1 = no matching process, normal case
+                Err(e) => tracing::warn!("[transcribe] kill_orphans: pkill failed: {}", e),
+            }
         }
     }
     #[cfg(target_os = "windows")]
@@ -1343,7 +1437,7 @@ pub fn prewarm(cfg: crate::settings::Config, app: tauri::AppHandle) {
         tracing::info!("[transcribe] prewarming whisper-server worker");
         match worker_for(&cfg) {
             Ok(_) => {
-                READY.store(true, Ordering::Release);
+                // `worker_for` already set READY when it cached the backend.
                 PREWARM_FAILED.store(false, Ordering::Release);
                 PREWARM_IN_FLIGHT.store(false, Ordering::Release);
                 tracing::info!("[transcribe] prewarm complete — worker ready");
@@ -1372,6 +1466,11 @@ pub fn prewarm(cfg: crate::settings::Config, app: tauri::AppHandle) {
 /// `run_raw` to decide whether to invalidate the dead worker and retry.
 fn is_connection_error(err: &anyhow::Error) -> bool {
     use std::error::Error;
+    if let Some(req_err) = err.downcast_ref::<reqwest::Error>() {
+        if req_err.is_connect() || req_err.is_timeout() {
+            return true;
+        }
+    }
     let mut source: Option<&(dyn Error + 'static)> = err.source();
     while let Some(e) = source {
         if let Some(req_err) = e.downcast_ref::<reqwest::Error>() {
@@ -1412,73 +1511,52 @@ fn is_connection_error(err: &anyhow::Error) -> bool {
 /// invalidated and a fresh server is started for a single inline retry. If
 /// the retry also fails, the error propagates as before.
 pub fn run_raw(wav: &Path) -> anyhow::Result<TranscriptOutcome> {
-    let cfg = crate::settings::load();
-    let worker = worker_for(&cfg)?;
-    match worker.transcribe(wav) {
-        Ok(outcome) => Ok(outcome),
-        Err(e) => {
-            if is_connection_error(&e) {
-                tracing::warn!(
-                    "[transcribe] whisper-server connection lost, retrying after worker rebuild"
-                );
-                // worker was already invalidated inside transcribe() above;
-                // worker_for will build a fresh backend.
-                let worker = worker_for(&cfg)?;
-                worker.transcribe(wav)
-            } else {
-                Err(e)
-            }
-        }
-    }
+    run_with_retry(|w| w.transcribe(wav))
 }
 
 /// Run whisper transcription on in-memory WAV bytes (no temp file).
 /// Same retry + worker-rebuild logic as `run_raw` but uses
 /// `transcribe_bytes` instead of `transcribe`, avoiding the disk round-trip.
-///
-/// On connection-level failure the dead worker is invalidated and a fresh
-/// server is started for a single inline retry. If the retry also fails,
-/// the error propagates.
 pub fn run_raw_bytes(wav_bytes: &[u8]) -> anyhow::Result<TranscriptOutcome> {
-    let cfg = crate::settings::load();
-    let worker = worker_for(&cfg)?;
-    match worker.transcribe_bytes(wav_bytes) {
-        Ok(outcome) => Ok(outcome),
-        Err(e) => {
-            if is_connection_error(&e) {
-                tracing::warn!(
-                    "[transcribe] whisper-server connection lost, retrying after worker rebuild"
-                );
-                // worker was already invalidated inside transcribe_bytes() above;
-                // worker_for will build a fresh backend.
-                let worker = worker_for(&cfg)?;
-                worker.transcribe_bytes(wav_bytes)
-            } else {
-                Err(e)
-            }
-        }
-    }
+    run_with_retry(|w| w.transcribe_bytes(wav_bytes))
 }
 
-/// Run a live-preview transcription without the configured vocabulary prompt.
-/// Final transcription continues through `run_raw_bytes`, which retains the
-/// vocabulary prompt for accuracy.
-pub fn run_raw_bytes_unboosted(wav_bytes: &[u8]) -> anyhow::Result<TranscriptOutcome> {
+/// Shared get-worker / run / retry-once-on-connection-loss logic for the
+/// `run_raw*` family.
+///
+/// A job that was cancelled (`abort_active()` bumped `CANCEL_GEN` after the
+/// job started) never retries or rebuilds the server: the kill that caused
+/// its connection error was deliberate.
+fn run_with_retry<F>(op: F) -> anyhow::Result<TranscriptOutcome>
+where
+    F: Fn(&dyn TranscriptionBackend) -> anyhow::Result<TranscriptOutcome>,
+{
     let cfg = crate::settings::load();
+    let started_gen = CANCEL_GEN.load(Ordering::SeqCst);
+    let cancelled = || CANCEL_GEN.load(Ordering::SeqCst) != started_gen;
+
     let worker = worker_for(&cfg)?;
-    match worker.transcribe_bytes_unboosted(wav_bytes) {
+    if cancelled() {
+        anyhow::bail!("transcription cancelled");
+    }
+    match op(&*worker) {
         Ok(outcome) => Ok(outcome),
-        Err(e) => {
-            if is_connection_error(&e) {
-                tracing::warn!(
-                    "[transcribe] whisper-server connection lost during live preview, retrying"
-                );
-                let worker = worker_for(&cfg)?;
-                worker.transcribe_bytes_unboosted(wav_bytes)
-            } else {
-                Err(e)
+        Err(e) if is_connection_error(&e) => {
+            if cancelled() {
+                anyhow::bail!("transcription cancelled");
             }
+            tracing::warn!(
+                "[transcribe] whisper-server connection lost, retrying after worker rebuild"
+            );
+            // The failed call already invalidated the dead worker;
+            // worker_for builds a fresh backend.
+            let worker = worker_for(&cfg)?;
+            if cancelled() {
+                anyhow::bail!("transcription cancelled");
+            }
+            op(&*worker)
         }
+        Err(e) => Err(e),
     }
 }
 
@@ -1523,33 +1601,30 @@ fn wav_bytes_from_samples(samples: &[f32]) -> anyhow::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// Transcribe one segment: build WAV bytes in memory, call `run_raw_bytes`
-/// with one retry on failure, clean up the temp file. Returns an empty string
-/// on final failure so the assembly step can still produce a partial transcript.
+/// Placeholder inserted where a segment could not be transcribed even after
+/// every retry. Visible on purpose: a silent hole in pasted text is worse than
+/// an obvious marker.
+const SEGMENT_GAP_MARKER: &str = "[transcription gap]";
+
+/// One attempt-pair at transcribing a segment's samples (with the vocabulary
+/// prompt, since segment text is part of the final transcript): first try,
+/// then one inline retry. `None` = failed.
 ///
 /// Note: per-segment hallucination rejection is NOT applied here — rejection
 /// is applied to the final assembled transcript in the hotkey pipeline after
 /// all segments and the tail are joined. Individual silence-boundary
 /// segments may legitimately look repetitive in isolation.
-fn transcribe_one_segment(seg: &crate::audio_finalizer::SegmentEmit) -> String {
-    let wav_bytes = match wav_bytes_from_samples(&seg.samples) {
+fn transcribe_segment_samples(index: usize, samples: &[f32]) -> Option<String> {
+    let wav_bytes = match wav_bytes_from_samples(samples) {
         Ok(b) => b,
         Err(e) => {
-            tracing::warn!(
-                "[seg-transcriber] WAV build failed for segment {}: {} — skipping",
-                seg.index,
-                e
-            );
-            return String::new();
+            tracing::warn!("[seg-transcriber] WAV build failed for segment {index}: {e}");
+            return None;
         }
     };
 
-    let result = run_raw_bytes_unboosted(&wav_bytes).or_else(|e| {
-        tracing::warn!(
-            "[seg-transcriber] segment {} first attempt failed: {} — retrying once",
-            seg.index,
-            e
-        );
+    let result = run_raw_bytes(&wav_bytes).or_else(|e| {
+        tracing::warn!("[seg-transcriber] segment {index} first attempt failed: {e} — retrying once");
         run_raw_bytes(&wav_bytes)
     });
 
@@ -1562,21 +1637,64 @@ fn transcribe_one_segment(seg: &crate::audio_finalizer::SegmentEmit) -> String {
             // privacy contract in diagnostic_log.rs.
             tracing::info!(
                 "[seg-transcriber] segment {} → {} chars",
-                seg.index,
+                index,
                 outcome.text.chars().count()
             );
             // Use text regardless of per-segment rejection — final-assembly
             // detection runs on the joined transcript in the hotkey pipeline.
-            outcome.text
+            Some(outcome.text)
         }
         Err(e) => {
-            tracing::warn!(
-                "[seg-transcriber] segment {} failed after retry: {} — using empty",
-                seg.index,
-                e
-            );
-            String::new()
+            tracing::warn!("[seg-transcriber] segment {index} failed after retry: {e}");
+            None
         }
+    }
+}
+
+/// Segments whose transcription failed, keyed by index, with their audio kept
+/// so `join_segments` can try again instead of leaving a hole.
+type FailedSegments = std::collections::BTreeMap<usize, Vec<f32>>;
+
+/// Pure assembly step: re-try every failed segment through `retry`; anything
+/// that still fails is replaced by `SEGMENT_GAP_MARKER` (never silently
+/// dropped). Returns the assembled text and the number of segments that are
+/// still gaps.
+fn assemble_segments(
+    mut texts: std::collections::BTreeMap<usize, String>,
+    failed: FailedSegments,
+    mut retry: impl FnMut(usize, &[f32]) -> Option<String>,
+) -> (String, usize) {
+    let mut gaps = 0;
+    for (index, samples) in failed {
+        match retry(index, &samples) {
+            Some(t) => {
+                texts.insert(index, t);
+            }
+            None => {
+                gaps += 1;
+                texts.insert(index, SEGMENT_GAP_MARKER.to_string());
+            }
+        }
+    }
+    let joined = texts
+        .values()
+        .filter(|t| !t.is_empty())
+        .map(|t| strip_segment_period(t))
+        .filter(|t| !t.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    (joined, gaps)
+}
+
+/// Whisper terminates every silence-bounded segment with a period, which
+/// would read as a sentence break mid-dictation. Strip exactly one trailing
+/// period; an ellipsis ("...") is deliberate punctuation and is kept.
+fn strip_segment_period(t: &str) -> &str {
+    let t = t.trim_end();
+    if t.ends_with("..") {
+        t
+    } else {
+        t.strip_suffix('.').unwrap_or(t)
     }
 }
 
@@ -1592,6 +1710,7 @@ struct SegPreview {
 fn seg_transcriber_worker(
     seg_rx: crossbeam_channel::Receiver<crate::audio_finalizer::SegmentEmit>,
     results: std::sync::Arc<Mutex<std::collections::BTreeMap<usize, String>>>,
+    failed: std::sync::Arc<Mutex<FailedSegments>>,
     app: Option<tauri::AppHandle>,
 ) {
     while let Ok(seg) = seg_rx.recv() {
@@ -1602,7 +1721,17 @@ fn seg_transcriber_worker(
             seg.samples.len() as f32 / 16_000.0,
         );
         let index = seg.index;
-        let text = transcribe_one_segment(&seg);
+        let text = match transcribe_segment_samples(index, &seg.samples) {
+            Some(t) => t,
+            None => {
+                // Keep the audio; join_segments() retries before assembly.
+                failed
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(index, seg.samples);
+                String::new()
+            }
+        };
         // Live draft preview (prototype): surface each segment's text to the
         // overlay the moment it lands, before assembly + cleanup.
         // Goes only to the overlay webview — same trust boundary as paste.
@@ -1636,6 +1765,7 @@ fn seg_transcriber_worker(
 pub struct SegmentTranscriber {
     worker: Option<std::thread::JoinHandle<()>>,
     results: std::sync::Arc<Mutex<std::collections::BTreeMap<usize, String>>>,
+    failed: std::sync::Arc<Mutex<FailedSegments>>,
 }
 
 impl SegmentTranscriber {
@@ -1647,20 +1777,25 @@ impl SegmentTranscriber {
     ) -> Self {
         let results = std::sync::Arc::new(Mutex::new(std::collections::BTreeMap::new()));
         let results_clone = results.clone();
+        let failed = std::sync::Arc::new(Mutex::new(FailedSegments::new()));
+        let failed_clone = failed.clone();
         let worker = std::thread::Builder::new()
             .name("turbotalk-seg-transcriber".into())
-            .spawn(move || seg_transcriber_worker(seg_rx, results_clone, app))
+            .spawn(move || seg_transcriber_worker(seg_rx, results_clone, failed_clone, app))
             .expect("spawn segment transcriber worker");
         Self {
             worker: Some(worker),
             results,
+            failed,
         }
     }
 
     /// Wait for all in-flight transcriptions and return the assembled text.
     /// Non-empty segment texts are joined with single spaces in segment-index
-    /// order. Failed segments (stored as empty strings) are silently skipped
-    /// — the batch fallback in `stop()` handles the recovery path.
+    /// order. A segment that failed (after its inline retry) is retried once
+    /// more here with its saved audio; if it still fails, a visible
+    /// `[transcription gap]` marker is inserted instead of silently dropping
+    /// the words.
     ///
     /// **Must be called after `StreamingFinalizer::finish()`** so the segment
     /// channel is closed and the worker thread can exit cleanly.
@@ -1668,13 +1803,20 @@ impl SegmentTranscriber {
         if let Some(h) = self.worker.take() {
             let _ = h.join();
         }
-        let map = self.results.lock().unwrap_or_else(|e| e.into_inner());
-        map.values()
-            .filter(|t| !t.is_empty())
-            .map(|t| t.trim_end_matches('.').to_string())
-            .filter(|t| !t.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ")
+        let texts = std::mem::take(&mut *self.results.lock().unwrap_or_else(|e| e.into_inner()));
+        let failed = std::mem::take(&mut *self.failed.lock().unwrap_or_else(|e| e.into_inner()));
+        let n_failed = failed.len();
+        let (text, gaps) = assemble_segments(texts, failed, |i, samples| {
+            tracing::warn!("[seg-transcriber] join: re-trying failed segment {i}");
+            transcribe_segment_samples(i, samples)
+        });
+        if n_failed > 0 {
+            tracing::warn!(
+                "[seg-transcriber] {n_failed} segment(s) failed in flight; {gaps} still failed \
+                 after join-time retry"
+            );
+        }
+        text
     }
 }
 
@@ -1837,38 +1979,87 @@ mod tests {
 
     // ── SegmentTranscriber assembly ──────────────────────────────────────
 
-    /// BTreeMap naturally yields values in key order — verify the assembly
-    /// logic preserves segment order regardless of insertion order.
-    #[test]
-    fn segment_assembly_preserves_index_order() {
-        let mut map = std::collections::BTreeMap::new();
-        map.insert(2usize, "third".to_string());
-        map.insert(0usize, "first".to_string());
-        map.insert(1usize, "second".to_string());
-        let result: String = map
-            .values()
-            .filter(|t| !t.is_empty())
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(" ");
-        assert_eq!(result, "first second third");
+    fn texts(items: &[(usize, &str)]) -> std::collections::BTreeMap<usize, String> {
+        items.iter().map(|&(i, t)| (i, t.to_string())).collect()
     }
 
-    /// Failed segments are stored as empty strings and must be silently
-    /// filtered so a single bad segment doesn't produce a double-space gap.
+    /// Assembly preserves segment index order regardless of insertion order.
+    #[test]
+    fn segment_assembly_preserves_index_order() {
+        let (out, gaps) = assemble_segments(
+            texts(&[(2, "third"), (0, "first"), (1, "second")]),
+            FailedSegments::new(),
+            |_, _| unreachable!(),
+        );
+        assert_eq!(out, "first second third");
+        assert_eq!(gaps, 0);
+    }
+
+    /// Genuinely empty (silent) segments are skipped without a double space.
     #[test]
     fn segment_assembly_filters_empty_slots() {
-        let mut map = std::collections::BTreeMap::new();
-        map.insert(0usize, "hello".to_string());
-        map.insert(1usize, String::new()); // failed transcription
-        map.insert(2usize, "world".to_string());
-        let result: String = map
-            .values()
-            .filter(|t| !t.is_empty())
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(" ");
-        assert_eq!(result, "hello world");
+        let (out, _) = assemble_segments(
+            texts(&[(0, "hello"), (1, ""), (2, "world")]),
+            FailedSegments::new(),
+            |_, _| unreachable!(),
+        );
+        assert_eq!(out, "hello world");
+    }
+
+    /// D1: a failed segment is re-transcribed from its saved audio, filling
+    /// the hole in order.
+    #[test]
+    fn failed_segment_is_retried_and_fills_hole() {
+        let mut failed = FailedSegments::new();
+        failed.insert(1, vec![0.0; 16]);
+        let (out, gaps) = assemble_segments(
+            texts(&[(0, "hello."), (1, ""), (2, "world.")]),
+            failed,
+            |i, s| {
+                assert_eq!((i, s.len()), (1, 16));
+                Some("there".to_string())
+            },
+        );
+        assert_eq!(out, "hello there world");
+        assert_eq!(gaps, 0);
+    }
+
+    /// D1: when the retry also fails, the hole is marked, not silent.
+    #[test]
+    fn persistently_failed_segment_leaves_visible_marker() {
+        let mut failed = FailedSegments::new();
+        failed.insert(1, vec![0.0; 16]);
+        let (out, gaps) = assemble_segments(
+            texts(&[(0, "hello"), (1, ""), (2, "world")]),
+            failed,
+            |_, _| None,
+        );
+        assert_eq!(out, format!("hello {SEGMENT_GAP_MARKER} world"));
+        assert_eq!(gaps, 1);
+    }
+
+    /// D5: only one trailing period is stripped; ellipses survive.
+    #[test]
+    fn segment_period_stripping_keeps_ellipsis() {
+        assert_eq!(strip_segment_period("Hello there."), "Hello there");
+        assert_eq!(strip_segment_period("Wait..."), "Wait...");
+        assert_eq!(strip_segment_period("Wait.. ok"), "Wait.. ok");
+        assert_eq!(strip_segment_period("No period"), "No period");
+        let (out, _) = assemble_segments(
+            texts(&[(0, "Hmm..."), (1, "Done.")]),
+            FailedSegments::new(),
+            |_, _| unreachable!(),
+        );
+        assert_eq!(out, "Hmm... Done");
+    }
+
+    /// D3: abort_active() bumps the cancel generation that in-flight jobs
+    /// compare before retrying.
+    #[test]
+    fn abort_active_bumps_cancel_generation() {
+        let before = CANCEL_GEN.load(Ordering::SeqCst);
+        abort_active();
+        assert!(CANCEL_GEN.load(Ordering::SeqCst) > before);
     }
 
     /// wav_bytes_from_samples round-trips: the produced WAV bytes are readable
@@ -1994,20 +2185,32 @@ mod tests {
             result.is_some(),
             "single-word stutter should be flagged by bigram detector, got None"
         );
-        assert_eq!(
-            result,
-            Some(RejectReason::BigramRepetition),
-            "expected BigramRepetition, got {:?}",
+        // Trigram threshold was lowered to 2 (649b51b), so (war,war,war) x3
+        // trips the trigram signal first; either repetition reason is correct.
+        assert!(
+            matches!(
+                result,
+                Some(RejectReason::TrigramRepetition) | Some(RejectReason::BigramRepetition)
+            ),
+            "expected a repetition rejection, got {:?}",
             result
         );
     }
 
-    /// Two distinct words alternating ("war war and war war and war war and")
-    /// must NOT be flagged — each bigram (war,war) appears at most 3 times,
-    /// which is within the threshold.
+    /// Bigram signal in isolation: one pair repeated 4 times with distinct
+    /// continuations never repeats a trigram, so only the bigram check fires.
+    #[test]
+    fn detect_garbage_bigram_only_caught() {
+        let text = "go now alpha one go now beta two go now gamma three go now delta four";
+        assert_eq!(detect_garbage(text), Some(RejectReason::BigramRepetition));
+    }
+
+    /// Two distinct words alternating ("war war and war war and") must NOT be
+    /// flagged — each trigram appears at most twice (threshold is >2) and
+    /// each bigram at most 3 times.
     #[test]
     fn detect_garbage_alternating_bigram_passes() {
-        let text = "war war and war war and war war and";
+        let text = "war war and war war and then peace finally came to town";
         assert_eq!(
             detect_garbage(text),
             None,
@@ -2063,8 +2266,7 @@ mod tests {
     #[test]
     fn abort_noop_when_idle() {
         // Build a minimal worker with an empty server_child slot.
-        let worker = TranscriptionWorker {
-            bin: PathBuf::from("/nonexistent"),
+        let worker = WhisperBackend {
             model: PathBuf::from("/nonexistent"),
             vocabulary: vec![],
             spawn_lock: Mutex::new(()),
@@ -2072,6 +2274,7 @@ mod tests {
             server_port: 0,
             http_client: reqwest::blocking::Client::new(),
             audio_ctx: 0,
+            stderr_log: None,
         };
         // Must return cleanly, no panic.
         worker.abort();

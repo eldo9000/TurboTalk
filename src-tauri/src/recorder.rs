@@ -1,5 +1,6 @@
 use crate::audio::{AudioCapture, StopOutcome};
 use parking_lot::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use thiserror::Error;
 
 /// Authoritative dictation-job lifecycle.
@@ -60,6 +61,16 @@ pub enum RecorderError {
 pub struct Recorder {
     capture: AudioCapture,
     state: Mutex<State>,
+    /// Serializes the capture-level operations (`start` / `stop` / `cancel`).
+    /// Without it a cancel arriving during `FinalizingAudio` (state lock not
+    /// held by `stop`) tears the capture down underneath the running `stop()`.
+    /// Lock order: `state` before `capture_op`; `stop()` takes only
+    /// `capture_op` and releases it before touching `state`.
+    capture_op: Mutex<()>,
+    /// Bumped on every successful `start()`. Lets `cancel_inner` detect that
+    /// the job it set out to cancel finished and a new one began while it was
+    /// outside the state lock.
+    job_epoch: AtomicU64,
 }
 
 impl Recorder {
@@ -67,6 +78,8 @@ impl Recorder {
         Ok(Self {
             capture: AudioCapture::new()?,
             state: Mutex::new(State::Ready),
+            capture_op: Mutex::new(()),
+            job_epoch: AtomicU64::new(0),
         })
     }
 
@@ -83,7 +96,11 @@ impl Recorder {
                 attempted: "start",
             });
         }
-        self.capture.start()?;
+        {
+            let _op = self.capture_op.lock();
+            self.capture.start()?;
+        }
+        self.job_epoch.fetch_add(1, Ordering::SeqCst);
         *s = State::Recording;
         tracing::info!("[recorder] Ready → Recording");
         Ok(())
@@ -103,6 +120,13 @@ impl Recorder {
     /// live — see `AudioCapture::audio_live`.
     pub fn audio_live(&self) -> bool {
         self.capture.audio_live()
+    }
+
+    /// Edge-triggered: true once when the recording hit the capture-side
+    /// maximum duration (see `audio::MAX_RECORDING_SECS`). The level-broadcast
+    /// thread should treat it like a key release.
+    pub fn max_duration_hit(&self) -> bool {
+        self.capture.max_duration_hit()
     }
 
     /// Take the segment receiver installed by `start()` so the caller can
@@ -142,7 +166,10 @@ impl Recorder {
         drop(s);
         tracing::info!("[recorder] Recording → FinalizingAudio");
 
-        let outcome = self.capture.stop();
+        let outcome = {
+            let _op = self.capture_op.lock();
+            self.capture.stop()
+        };
         match &outcome {
             Ok(StopOutcome::Wav { .. }) => {
                 // Stay in FinalizingAudio; the caller advances through
@@ -243,7 +270,7 @@ impl Recorder {
     ///
     /// Also called by the cancel-gesture path (Ctrl+Alt hold or Esc).
     ///   - From `Recording`: drops the audio stream; no WAV produced.
-    ///   - From `Transcribing`: additionally kills the active whisper-cli
+    ///   - From `Transcribing`: additionally kills the active whisper-server
     ///     subprocess via `transcribe::abort_active()`.
     ///   - From any other state: debug-logged, no-op (idempotent).
     ///
@@ -257,27 +284,43 @@ impl Recorder {
     }
 
     fn cancel_inner(&self, device_lost: bool) {
+        // abort_active() kills the whisper-server and takes the global WORKER
+        // lock; never call it while holding the recorder state lock. Decide
+        // under the lock, release, abort, then re-take the lock to finish.
+        let (was_transcribing, epoch) = {
+            let s = self.state.lock();
+            (matches!(*s, State::Transcribing), self.job_epoch.load(Ordering::SeqCst))
+        };
+        if was_transcribing {
+            // Kill the in-flight whisper-server (best-effort).
+            crate::transcribe::abort_active();
+        }
+
         let mut s = self.state.lock();
+        if was_transcribing && self.job_epoch.load(Ordering::SeqCst) != epoch {
+            // The job finished while we were aborting and a new recording
+            // started; it is not ours to cancel.
+            tracing::debug!("[recorder] cancel(): job changed during abort — leaving new job");
+            return;
+        }
         match *s {
             State::Ready => {
                 tracing::debug!("[recorder] cancel() called while already Ready — no-op");
             }
-            State::Transcribing => {
-                // Kill the in-flight whisper-cli subprocess (best-effort).
-                crate::transcribe::abort_active();
-                if device_lost {
-                    self.capture.cancel_after_device_lost();
-                } else {
-                    self.capture.cancel();
-                }
-                tracing::info!("[recorder] Transcribing → Ready (user cancelled)");
-                *s = State::Ready;
-            }
-            State::Recording | State::FinalizingAudio | State::Cleaning | State::Pasting => {
-                if device_lost {
-                    self.capture.cancel_after_device_lost();
-                } else {
-                    self.capture.cancel();
+            State::Recording
+            | State::FinalizingAudio
+            | State::Transcribing
+            | State::Cleaning
+            | State::Pasting => {
+                {
+                    // Waits for an in-flight stop() (FinalizingAudio) to
+                    // finish instead of racing it.
+                    let _op = self.capture_op.lock();
+                    if device_lost {
+                        self.capture.cancel_after_device_lost();
+                    } else {
+                        self.capture.cancel();
+                    }
                 }
                 tracing::info!("[recorder] {} → Ready (cancelled)", *s);
                 *s = State::Ready;

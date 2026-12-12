@@ -117,7 +117,9 @@ fn strip_non_speech_annotations(text: &str) -> String {
         "[laughter]",
     ];
 
-    let lower = text.to_lowercase();
+    // ASCII-only lowercasing keeps byte offsets identical to `text` (Unicode
+    // `to_lowercase` can change lengths, e.g. 'İ', and panic replace_range).
+    let lower = text.to_ascii_lowercase();
     let mut to_remove: Vec<(usize, usize)> = Vec::new();
 
     for ann in ANNOTATIONS {
@@ -134,7 +136,7 @@ fn strip_non_speech_annotations(text: &str) -> String {
     }
 
     // Remove in reverse order so earlier indices remain valid.
-    to_remove.sort_by(|a, b| b.0.cmp(&a.0));
+    to_remove.sort_by_key(|r| std::cmp::Reverse(r.0));
     to_remove.dedup_by(|a, b| a.0 == b.0);
 
     let mut result = text.to_string();
@@ -321,6 +323,15 @@ mod tests {
         assert_eq!(
             strip_non_speech_annotations("(sigh) I was saying (exhales) something"),
             "I was saying something"
+        );
+    }
+
+    #[test]
+    fn non_speech_annotation_stripping_non_ascii_does_not_panic() {
+        // 'İ'.to_lowercase() is 3 bytes vs 2 original; offsets must stay valid.
+        assert_eq!(
+            strip_non_speech_annotations("İstanbul (Sigh) İİİ (SIGH) end"),
+            "İstanbul İİİ end"
         );
     }
 

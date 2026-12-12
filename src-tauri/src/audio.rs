@@ -15,7 +15,7 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use parking_lot::Mutex;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -27,13 +27,19 @@ use crossbeam_channel::Receiver as SegReceiver;
 /// Ring buffer capacity for raw capture samples (~5s at 48 kHz stereo f32).
 const RING_CAPACITY: usize = 480_000;
 
+/// Hard cap on a single recording. Past this the feeder stops accepting
+/// samples (bounding `samples_accum` and the finalizer's buffers) and raises
+/// `max_duration_hit` so the UI layer can auto-stop. The recording up to the
+/// cap is still finalized normally on release.
+const MAX_RECORDING_SECS: u64 = 600;
+
 /// Peak target ≈ -1 dBFS — leaves 1 dB of headroom so the i16 conversion
 /// can't clip even on the loudest inter-sample peaks. Matches Handy and
 /// other reference dictation apps.
 const NORMALIZE_PEAK: f32 = 0.89;
 
 // ---- Audio pipeline contract (post-release stages) -----------------------
-// The on-disk handoff to whisper-cli is *always* the spec below: 16 kHz mono
+// The on-disk handoff to the transcription backend is *always* the spec below: 16 kHz mono
 // 16-bit PCM WAV, no compression. These constants are the single source of
 // truth for the resampler target, the VAD/min-duration math, and the WAV
 // writer spec. Do not hardcode 16_000 / 1 / 16 in stop(); use these.
@@ -41,13 +47,13 @@ const NORMALIZE_PEAK: f32 = 0.89;
 // See ARCHITECTURE.md → "Audio Pipeline Contract" for the full ordering and
 // the reason silence trimming happens *after* resample (Silero requires
 // 16 kHz mono f32 input).
-/// Target sample rate handed to whisper-cli. Whisper expects 16 kHz; doing
+/// Target sample rate handed to the transcription backend. Whisper expects 16 kHz; doing
 /// the conversion here with a proper anti-aliased FFT resampler measurably
 /// improves quality vs. letting whisper's front-end resample on the fly.
 const TARGET_SAMPLE_RATE: u32 = 16_000;
 /// Whisper is a mono ASR model; we always downmix.
 const TARGET_CHANNELS: u16 = 1;
-/// 16-bit PCM is whisper-cli's preferred WAV format and keeps file size
+/// 16-bit PCM is the preferred WAV format and keeps file size
 /// trivial (256 kbps ≈ 32 KB/s) — no need for a compressed codec.
 const TARGET_BITS_PER_SAMPLE: u16 = 16;
 /// Recordings shorter than this after VAD trim are discarded as noise /
@@ -162,6 +168,14 @@ pub struct AudioCapture {
     /// Set true to ask the feeder thread to drain pending samples, send
     /// them to the worker, and exit. The feeder polls this every ~10 ms.
     feeder_stop: Arc<AtomicBool>,
+    /// Chunks the feeder failed to hand to the streaming worker (channel
+    /// backpressure). Written by the feeder as it exits, read by `stop()`
+    /// after joining it; any non-zero value means the streaming result has
+    /// holes and the batch path (built from `samples_accum`) must be used.
+    feeder_drops: Arc<AtomicU64>,
+    /// Set by the feeder when the recording reached `MAX_RECORDING_SECS`.
+    /// Edge-triggered via `max_duration_hit()`.
+    max_duration_hit: Arc<AtomicBool>,
     /// Pre-roll ring buffer. Filled by the cpal callback every
     /// tick (regardless of `is_recording`); drained by `start()` on
     /// PTT-down and prepended to `samples`. Holds raw native-rate,
@@ -368,7 +382,7 @@ fn peak_normalize(samples: &mut [f32], target: f32) {
     }
 }
 
-/// Build the `hound::WavSpec` for the on-disk handoff to whisper-cli. Pulled
+/// Build the `hound::WavSpec` for the on-disk handoff to the transcription backend. Pulled
 /// out so a unit test can pin the exact contract (16 kHz mono 16-bit PCM int)
 /// and so `stop()` doesn't grow another magic-number block.
 fn whisper_wav_spec() -> hound::WavSpec {
@@ -395,6 +409,13 @@ pub(crate) fn write_transcription_wav(
     Ok(())
 }
 
+/// The streaming finalizer only sees chunks the feeder managed to send; any
+/// backpressure drop leaves a hole in its result, so it is usable only when
+/// nothing was dropped. Otherwise stop() rebuilds from `samples_accum`.
+fn streaming_result_usable(feeder_drops: u64) -> bool {
+    feeder_drops == 0
+}
+
 impl AudioCapture {
     pub fn new() -> anyhow::Result<Self> {
         let capture = Self {
@@ -414,6 +435,8 @@ impl AudioCapture {
             segment_rx: Mutex::new(None),
             feeder: Mutex::new(None),
             feeder_stop: Arc::new(AtomicBool::new(false)),
+            feeder_drops: Arc::new(AtomicU64::new(0)),
+            max_duration_hit: Arc::new(AtomicBool::new(false)),
             preroll: Arc::new(Mutex::new(VecDeque::new())),
             preroll_capacity: Arc::new(AtomicUsize::new(0)),
             callback_scratch: Arc::new(Mutex::new(Vec::with_capacity(4096))),
@@ -459,7 +482,10 @@ impl AudioCapture {
                 // warm_stream lock. If start() flipped the flag while
                 // we were waking up, leave the warm stream alone.
                 let mut stream_guard = warm_stream.lock();
-                if is_recording.load(Ordering::SeqCst) {
+                // start() clears the deadline while holding this same lock
+                // (before it flips is_recording), so a cleared deadline here
+                // means a recording is being set up — leave the stream alone.
+                if idle_close_at.lock().is_none() || is_recording.load(Ordering::SeqCst) {
                     // Recording resumed; clear the deadline and keep
                     // the warm stream open.
                     *idle_close_at.lock() = None;
@@ -711,6 +737,13 @@ impl AudioCapture {
         self.device_lost.swap(false, Ordering::SeqCst)
     }
 
+    /// Edge-triggered: true once when the current recording hit
+    /// `MAX_RECORDING_SECS` (capture stopped accepting samples). The caller
+    /// should run the normal stop path.
+    pub fn max_duration_hit(&self) -> bool {
+        self.max_duration_hit.swap(false, Ordering::SeqCst)
+    }
+
     /// Take the segment receiver produced by the most recent `start()`.
     /// Returns `None` if no recording is in progress or the receiver was
     /// already taken. The caller (hotkey.rs) passes this to
@@ -749,6 +782,8 @@ impl AudioCapture {
             self.preroll_capacity.store(0, Ordering::SeqCst);
         }
         self.feeder_stop.store(false, Ordering::SeqCst);
+        self.feeder_drops.store(0, Ordering::SeqCst);
+        self.max_duration_hit.store(false, Ordering::SeqCst);
 
         // Always read device from config so changes take effect without restart.
         let want = crate::settings::audio_device();
@@ -764,7 +799,7 @@ impl AudioCapture {
                 (Some(_), Some(name)) => name.as_str() == want.as_str(),
                 _ => false,
             };
-            if reuse {
+            let rates = if reuse {
                 let active = warm.as_ref().expect("reuse implies Some");
                 // Resume the paused stream so the callback fires again.
                 active._stream.play()?;
@@ -794,11 +829,14 @@ impl AudioCapture {
                 *warm_name = Some(want.clone());
                 tracing::info!("[audio] stream pre-warmed");
                 (rate, channels)
-            }
+            };
+            // Cancel any pending idle close — we're about to record. Done
+            // while still holding `warm_stream` so the watchdog (which
+            // re-checks the deadline under that lock) cannot close the
+            // stream between here and `is_recording = true` below.
+            *self.idle_close_at.lock() = None;
+            rates
         };
-
-        // Cancel any pending idle close — we're about to record.
-        *self.idle_close_at.lock() = None;
 
         // Drain the pre-roll ring into the samples ring so the first
         // ~PREROLL_MS of audio (captured while the stream was warm but
@@ -840,7 +878,7 @@ impl AudioCapture {
         *self.streaming.lock() = Some(finalizer);
         *self.segment_rx.lock() = Some(seg_rx);
 
-        let feeder_handle = self.spawn_feeder();
+        let feeder_handle = self.spawn_feeder(src_rate, src_channels);
         *self.feeder.lock() = Some(feeder_handle);
 
         tracing::info!("[audio] recording started");
@@ -853,10 +891,14 @@ impl AudioCapture {
     /// accumulates every chunk into `samples_accum` so that stop()'s
     /// batch fallback holds the complete recording even after the ring
     /// buffer has been consumed.
-    fn spawn_feeder(&self) -> JoinHandle<()> {
+    fn spawn_feeder(&self, src_rate: u32, src_channels: u16) -> JoinHandle<()> {
         let samples_consumer = self.samples_consumer.clone();
         let samples_accum = self.samples_accum.clone();
         let stop_flag = self.feeder_stop.clone();
+        let feeder_drops = self.feeder_drops.clone();
+        let is_recording = self.is_recording.clone();
+        let max_hit = self.max_duration_hit.clone();
+        let max_samples = MAX_RECORDING_SECS * src_rate as u64 * src_channels as u64;
 
         let finalizer_sender = self
             .streaming
@@ -870,6 +912,7 @@ impl AudioCapture {
             .spawn(move || {
                 let poll_interval = Duration::from_millis(10);
                 let mut backpressure_drops: u64 = 0;
+                let mut total_samples: u64 = 0;
 
                 loop {
                     let stop = stop_flag.load(Ordering::SeqCst);
@@ -897,6 +940,18 @@ impl AudioCapture {
                     };
 
                     if let Some(data) = chunk {
+                        total_samples += data.len() as u64;
+                        if total_samples > max_samples && !max_hit.load(Ordering::Relaxed) {
+                            // Stop capturing (the cpal callback gates on
+                            // is_recording) so memory stays bounded; what is
+                            // already buffered is still finalized on stop().
+                            tracing::warn!(
+                                "[audio] recording hit the {} s cap — capture stopped",
+                                MAX_RECORDING_SECS
+                            );
+                            max_hit.store(true, Ordering::SeqCst);
+                            is_recording.store(false, Ordering::SeqCst);
+                        }
                         // Accumulate for the batch fallback.
                         samples_accum.lock().extend_from_slice(&data);
 
@@ -911,6 +966,8 @@ impl AudioCapture {
                                 backpressure_drops += 1;
                             }
                             Err(DropReason::WorkerGone) => {
+                                // Force the batch path regardless of count.
+                                feeder_drops.store(backpressure_drops.max(1), Ordering::SeqCst);
                                 tracing::warn!(
                                     "[audio] streaming finalizer worker disconnected — \
                                      feeder exiting; stop() will use batch fallback"
@@ -921,6 +978,7 @@ impl AudioCapture {
                     }
 
                     if stop {
+                        feeder_drops.store(backpressure_drops, Ordering::SeqCst);
                         if backpressure_drops > 0 {
                             tracing::info!(
                                 "[audio] capture-feeder exiting; {} chunks dropped on \
@@ -967,6 +1025,10 @@ impl AudioCapture {
             if let Some(active) = self.warm_stream.lock().as_ref() {
                 let _ = active._stream.pause();
             }
+            // The stream is paused between dictations, so whatever is in the
+            // pre-roll ring is the tail of the recording that just ended.
+            // Drop it, or the next start() would prepend it.
+            self.preroll.lock().clear();
             *self.idle_close_at.lock() = Some(Instant::now() + timeout);
         }
     }
@@ -1057,7 +1119,22 @@ impl AudioCapture {
             let warm = self.warm_stream.lock();
             match warm.as_ref() {
                 Some(a) => (a.sample_rate, a.channels),
-                None => return Ok(StopOutcome::Discard(DiscardReason::NoStream)),
+                None => {
+                    drop(warm);
+                    // Tear down what start() spawned, or the feeder keeps
+                    // polling forever and the finalizer worker leaks.
+                    self.feeder_stop.store(true, Ordering::SeqCst);
+                    let feeder = self.feeder.lock().take();
+                    if let Some(h) = feeder {
+                        let _ = h.join();
+                    }
+                    let streaming = self.streaming.lock().take();
+                    drop(streaming);
+                    *self.segment_rx.lock() = None;
+                    self.samples_accum.lock().clear();
+                    self.preroll.lock().clear();
+                    return Ok(StopOutcome::Discard(DiscardReason::NoStream));
+                }
             }
         };
 
@@ -1080,6 +1157,15 @@ impl AudioCapture {
         // Try the streaming finalizer first.
         let mut capture_clone_ms = 0.0f32;
         let streaming = self.streaming.lock().take();
+        let drops = self.feeder_drops.load(Ordering::SeqCst);
+        if streaming.is_some() && !streaming_result_usable(drops) {
+            tracing::warn!(
+                "[audio] {} chunk(s) dropped on finalizer backpressure — \
+                 streaming result has gaps, using batch fallback",
+                drops
+            );
+        }
+        let streaming = streaming.filter(|_| streaming_result_usable(drops));
         if let Some(finalizer) = streaming {
             let t_streaming_finish = Instant::now();
             if let Some(result) = finalizer.finish() {
@@ -1329,7 +1415,7 @@ impl AudioCapture {
 
     /// Common WAV-write helper for both the streaming and batch paths.
     /// Pulled out so the spec stays in one place — the on-disk handoff
-    /// to whisper-cli is invariant: 16 kHz mono 16-bit PCM int.
+    /// to the backend is invariant: 16 kHz mono 16-bit PCM int.
     fn write_wav(&self, samples: &[f32]) -> anyhow::Result<TempPath> {
         let named = tempfile::Builder::new()
             .prefix("turbotalk-")
@@ -1425,7 +1511,7 @@ mod tests {
         );
     }
 
-    /// The on-disk handoff to whisper-cli must always be 16 kHz mono 16-bit
+    /// The on-disk handoff to the transcription backend must always be 16 kHz mono 16-bit
     /// PCM int. Pin that contract so an accidental edit to the constants or
     /// the spec helper trips the test suite.
     #[test]
@@ -1519,5 +1605,27 @@ mod tests {
             "peak should remain 0.95, got {}",
             peak
         );
+    }
+
+    /// D2: the pre-roll ring must not survive stop()/cancel(); otherwise the
+    /// tail of the previous dictation is prepended to the next one.
+    #[test]
+    fn preroll_cleared_when_stream_armed_for_idle() {
+        let cap = AudioCapture::new().expect("AudioCapture::new");
+        cap.preroll.lock().extend([0.1f32; 64]);
+        assert!(!cap.preroll.lock().is_empty());
+        cap.arm_or_close_warm_stream();
+        assert!(
+            cap.preroll.lock().is_empty(),
+            "pre-roll must be cleared after stop/cancel"
+        );
+    }
+
+    /// D6: any backpressure drop forces the batch path.
+    #[test]
+    fn backpressure_drops_force_batch_path() {
+        assert!(streaming_result_usable(0));
+        assert!(!streaming_result_usable(1));
+        assert!(!streaming_result_usable(250));
     }
 }
