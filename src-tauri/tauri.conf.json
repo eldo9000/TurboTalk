@@ -60,8 +60,8 @@
       "binaries/whisper-server"
     ],
     "macOS": {
-      "signingIdentity": "-",
-      "hardenedRuntime": false,
+      "signingIdentity": "Developer ID Application: Elliott Donofrio (FD495A3R4H)",
+      "hardenedRuntime": true,
       "entitlements": "entitlements.plist",
       "infoPlist": "Info.plist"
     },

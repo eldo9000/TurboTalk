@@ -38,32 +38,24 @@ function requireFile(rel) {
 const server = requireFile('Contents/MacOS/whisper-server');
 requireFile('Contents/MacOS/whisper-cli');
 requireFile('Contents/MacOS/turbotalk');
-requireFile('Contents/Resources/libggml.0.dylib');
-requireFile('Contents/Resources/libggml-base.0.dylib');
-requireFile('Contents/Resources/libggml-blas.so');
-requireFile('Contents/Resources/libggml-metal.so');
 requireFile('Contents/Resources/ggml-silero-v5.1.2.bin');
-
-const libWhisper = requireFile('Contents/Resources/libwhisper.1.dylib');
 
 const links = execFileSync('otool', ['-L', server], { encoding: 'utf8' });
 const leakedLinks = links
   .split('\n')
   .map((line) => line.trim())
   .filter((line) =>
-    (line.startsWith('/opt/homebrew/') || line.startsWith('/usr/local/')) &&
-    !line.startsWith('/usr/lib/')
+    line && !line.endsWith(':') && !line.startsWith('/usr/lib/') && !line.startsWith('/System/Library/')
   );
 
 if (leakedLinks.length > 0) {
-  console.error('[verify-macos-bundle] whisper-server is not self-contained; Homebrew links remain:');
+  console.error('[verify-macos-bundle] whisper-server is not self-contained; non-system links:');
   for (const line of leakedLinks) console.error(`[verify-macos-bundle]   ${line}`);
   process.exit(1);
 }
 
 try {
   assertNoCoreMLLinkage(server, 'whisper-server');
-  assertNoCoreMLLinkage(libWhisper, 'libwhisper.1.dylib');
 } catch (err) {
   console.error(err.message);
   process.exit(1);
@@ -85,5 +77,21 @@ try {
   process.exit(1);
 }
 console.log('[verify-macos-bundle] codesign --verify passed');
+
+// The bundled sidecar must actually start from inside the app (catches
+// missing backends / broken static builds that file checks can't see).
+try {
+  const out = execFileSync(server, ['--help'], { stdio: 'pipe', encoding: 'utf8', env: {} });
+  if (!/--inference-path/.test(out)) throw new Error('unexpected --help output');
+} catch (err) {
+  // whisper-server --help exits non-zero on some versions; accept if usage printed.
+  const text = String(err.stdout || '') + String(err.stderr || '');
+  if (!/--inference-path/.test(text)) {
+    console.error('[verify-macos-bundle] bundled whisper-server failed to run:');
+    console.error(text.trim() || String(err.message));
+    process.exit(1);
+  }
+}
+console.log('[verify-macos-bundle] bundled whisper-server runs');
 
 console.log(`[verify-macos-bundle] verified ${appPath}`);

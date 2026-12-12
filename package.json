@@ -13,7 +13,7 @@
     "fetch-onnxruntime": "node scripts/fetch-onnxruntime.mjs",
     "fetch-sidecars": "node scripts/fetch-sidecars.mjs",
     "fetch-vad-model": "node scripts/fetch-vad-model.mjs",
-    "refresh-whisper-server": "node scripts/refresh-whisper-server.mjs",
+    "build-whisper": "bash scripts/build-whisper.sh",
     "package": "npm run fetch-vad-model && npm run gen-icons && npm run preflight && npm run fetch-onnxruntime && tauri build && node scripts/verify-macos-bundle.mjs && node scripts/rename-artifact.mjs",
     "package:app": "npm run fetch-vad-model && npm run gen-icons && npm run preflight && npm run fetch-onnxruntime && tauri build --bundles app && node scripts/verify-macos-bundle.mjs",
     "install:app": "node scripts/install-macos-app.mjs",

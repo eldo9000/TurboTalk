@@ -35,7 +35,25 @@ Secrets). Tag-push triggers on GitHub are cheap because releases are rare.
 
 ## Mac (Your Primary Machine)
 
-Everything builds natively: `npm run tauri build`.
+```bash
+npm run build-whisper   # once, or to change whisper.cpp version (scripts/build-whisper.sh)
+npm run local-install   # build, sign, verify, install to /Applications
+```
+
+- The Whisper sidecars (`whisper-server`, `whisper-cli`) are static builds of
+  official whisper.cpp (ggml + Metal embedded, no dylibs). `build-whisper`
+  clones the tagged release, builds it, and refuses binaries that link anything
+  outside `/usr/lib` and `/System/Library`. After rebuilding, regenerate
+  `src-tauri/binaries/MANIFEST.sha256`
+  (`shasum -a 256 ggml-silero-v5.1.2.bin whisper-*-aarch64-apple-darwin`).
+- Builds are signed with the local "Developer ID Application" identity and the
+  hardened runtime (`tauri.conf.json` → `bundle.macOS`), so macOS keeps the
+  Microphone / Accessibility / Input Monitoring grants across reinstalls.
+  Notarization is skipped unless `APPLE_ID`/`APPLE_PASSWORD`/`APPLE_TEAM_ID`
+  are set; it is only needed to run the app on other Macs.
+- `npm run tauri dev` runs as "Turbo Talk Dev" (`com.turbotalk.dictation2.dev`,
+  data in `~/Library/Application Support/turbotalk-dev/`), separate from the
+  installed app.
 
 ## What Still Needs GitHub
 

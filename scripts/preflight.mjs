@@ -24,11 +24,8 @@ switch (process.platform) {
     required = [
       'src-tauri/binaries/whisper-cli-aarch64-apple-darwin',
       'src-tauri/binaries/whisper-server-aarch64-apple-darwin',
-      'src-tauri/binaries/libwhisper.1.dylib',
-      'src-tauri/binaries/libggml.0.dylib',
-      'src-tauri/binaries/libggml-base.0.dylib',
-      'src-tauri/binaries/libggml-blas.so',
-      'src-tauri/binaries/libggml-metal.so',
+      // Static builds (scripts/build-whisper.sh): ggml + Metal are inside the
+      // executables, so no dylibs ship alongside them.
       'src-tauri/binaries/ggml-silero-v5.1.2.bin',
     ];
     break;
@@ -71,8 +68,10 @@ for (const rel of required) {
     missingCount += 1;
     continue;
   }
-  if (!st.isFile() || st.size === 0) {
-    console.error(`[preflight] required bundle asset is empty or not a file: ${rel}`);
+  // Placeholder files (a past build shipped 6-byte "dummy" libraries that the
+  // manifest happily verified) are rejected by size, not just emptiness.
+  if (!st.isFile() || st.size < 4096) {
+    console.error(`[preflight] required bundle asset is empty, a placeholder or not a file: ${rel}`);
     console.error(`[preflight]   path: ${abs}`);
     console.error('[preflight]   re-run `npm run fetch-sidecars` to refresh it');
     missingCount += 1;
@@ -86,28 +85,29 @@ if (missingCount > 0) {
 
 if (process.platform === 'darwin') {
   const server = resolve(repoRoot, 'src-tauri/binaries/whisper-server-aarch64-apple-darwin');
-  const libWhisper = resolve(repoRoot, 'src-tauri/binaries/libwhisper.1.dylib');
-  const links = execFileSync('otool', ['-L', server], { encoding: 'utf8' });
-  const leakedLinks = links
-    .split('\n')
-    .map((line) => line.trim())
-    .filter((line) =>
-      (line.startsWith('/opt/homebrew/') || line.startsWith('/usr/local/')) &&
-      !line.startsWith('/usr/lib/')
-    );
-  if (leakedLinks.length > 0) {
-    console.error('[preflight] whisper-server is not self-contained; Homebrew links remain:');
-    for (const line of leakedLinks) console.error(`[preflight]   ${line}`);
-    console.error('[preflight]   run `npm run refresh-whisper-server` before packaging');
-    process.exit(1);
+  for (const name of ['whisper-server', 'whisper-cli']) {
+    const bin = resolve(repoRoot, `src-tauri/binaries/${name}-aarch64-apple-darwin`);
+    const links = execFileSync('otool', ['-L', bin], { encoding: 'utf8' });
+    // Only system libraries/frameworks may be linked: anything else would have
+    // to be found at runtime (e.g. from Homebrew) and break on other machines.
+    const nonSystem = links
+      .split('\n')
+      .slice(1)
+      .map((line) => line.trim())
+      .filter((line) => line && !line.startsWith('/usr/lib/') && !line.startsWith('/System/Library/'));
+    if (nonSystem.length > 0) {
+      console.error(`[preflight] ${name} is not self-contained; non-system links:`);
+      for (const line of nonSystem) console.error(`[preflight]   ${line}`);
+      console.error('[preflight]   run `npm run build-whisper` before packaging');
+      process.exit(1);
+    }
   }
 
   try {
     assertNoCoreMLLinkage(server, 'whisper-server');
-    assertNoCoreMLLinkage(libWhisper, 'libwhisper.1.dylib');
   } catch (err) {
     console.error(err.message);
-    console.error('[preflight]   run `npm run refresh-whisper-server` to restore Metal-only sidecar');
+    console.error('[preflight]   run `npm run build-whisper` to rebuild the Metal-only sidecar');
     process.exit(1);
   }
 
