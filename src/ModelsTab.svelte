@@ -1,5 +1,5 @@
 <script>
-  import { KNOWN_FILENAMES, altModelVariant, altModelActive } from './lib/catalog';
+  import { KNOWN_FILENAMES, altModelActive } from './lib/catalog';
   import { seg } from './lib/utils';
 
   const ENGINE_OPTIONS = [
@@ -66,14 +66,14 @@
       <button onclick={() => actions.startDownload(m)} class="tt-btn">Download</button>
     {:else if isSelected}
       {#if deletingModels.has(installedPath)}
-        <button disabled class="tt-model-x tt-model-x-deleting"><span class="tt-model-spin"></span></button>
+        <button disabled aria-label="Removing" class="tt-model-x tt-model-x-deleting"><span class="tt-model-spin"></span></button>
       {:else}
         <button onclick={() => actions.removeModel(installedPath)} title="Remove" class="tt-model-x">×</button>
       {/if}
       <button disabled class="tt-btn tt-btn-success">Selected</button>
     {:else}
       {#if deletingModels.has(installedPath)}
-        <button disabled class="tt-model-x tt-model-x-deleting"><span class="tt-model-spin"></span></button>
+        <button disabled aria-label="Removing" class="tt-model-x tt-model-x-deleting"><span class="tt-model-spin"></span></button>
       {:else}
         <button onclick={() => actions.removeModel(installedPath)} title="Remove" class="tt-model-x">×</button>
       {/if}
@@ -94,14 +94,14 @@
     <button onclick={() => actions.startAltDownload(m)} class="tt-btn" class:tt-btn-md={accent} class:tt-btn-accent={accent}>Download</button>
   {:else if isActive}
     {#if deletingModels.has(m.id)}
-      <button disabled class="tt-model-x tt-model-x-deleting" class:tt-model-x-lg={accent} class:tt-model-x-deleting-lg={accent}><span class="tt-model-spin"></span></button>
+      <button disabled aria-label="Removing" class="tt-model-x tt-model-x-deleting" class:tt-model-x-lg={accent} class:tt-model-x-deleting-lg={accent}><span class="tt-model-spin"></span></button>
     {:else}
       <button onclick={() => actions.removeAltModel(m)} title="Remove" class="tt-model-x" class:tt-model-x-lg={accent}>×</button>
     {/if}
     <button disabled class="tt-btn" class:tt-btn-md={accent} class:tt-btn-success={accent}>Selected</button>
   {:else}
     {#if deletingModels.has(m.id)}
-      <button disabled class="tt-model-x tt-model-x-deleting" class:tt-model-x-lg={accent} class:tt-model-x-deleting-lg={accent}><span class="tt-model-spin"></span></button>
+      <button disabled aria-label="Removing" class="tt-model-x tt-model-x-deleting" class:tt-model-x-lg={accent} class:tt-model-x-deleting-lg={accent}><span class="tt-model-spin"></span></button>
     {:else}
       <button onclick={() => actions.removeAltModel(m)} title="Remove" class="tt-model-x" class:tt-model-x-lg={accent}>×</button>
     {/if}
@@ -193,14 +193,14 @@
               <button onclick={() => actions.startDownload(RECOMMENDED_MODEL)} class="tt-btn tt-btn-md tt-btn-accent">Download</button>
             {:else if rmIsSelected}
               {#if deletingModels.has(rmInstalledPath)}
-                <button disabled class="tt-model-x tt-model-x-lg tt-model-x-deleting tt-model-x-deleting-lg"><span class="tt-model-spin"></span></button>
+                <button disabled aria-label="Removing" class="tt-model-x tt-model-x-lg tt-model-x-deleting tt-model-x-deleting-lg"><span class="tt-model-spin"></span></button>
               {:else}
                 <button onclick={() => actions.removeModel(rmInstalledPath)} title="Remove" class="tt-model-x tt-model-x-lg">×</button>
               {/if}
               <button disabled class="tt-btn tt-btn-md tt-btn-success">Selected</button>
             {:else}
               {#if deletingModels.has(rmInstalledPath)}
-                <button disabled class="tt-model-x tt-model-x-lg tt-model-x-deleting tt-model-x-deleting-lg"><span class="tt-model-spin"></span></button>
+                <button disabled aria-label="Removing" class="tt-model-x tt-model-x-lg tt-model-x-deleting tt-model-x-deleting-lg"><span class="tt-model-spin"></span></button>
               {:else}
                 <button onclick={() => actions.removeModel(rmInstalledPath)} title="Remove" class="tt-model-x tt-model-x-lg">×</button>
               {/if}
@@ -226,7 +226,7 @@
             <span class="tt-custom-name" title={customPath}>{customPath.split('/').at(-1)}</span>
             <span class="tt-custom-status">Connected</span>
             {#if deletingModels.has(customPath)}
-              <button disabled class="tt-model-x tt-model-x-visible tt-model-x-deleting"><span class="tt-model-spin"></span></button>
+              <button disabled aria-label="Removing" class="tt-model-x tt-model-x-visible tt-model-x-deleting"><span class="tt-model-spin"></span></button>
             {:else}
               <button onclick={() => actions.removeModel(customPath)} title="Clear custom model" class="tt-model-x tt-model-x-visible">×</button>
             {/if}

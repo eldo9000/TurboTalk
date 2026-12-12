@@ -276,12 +276,6 @@
   let cfgFormatCapitalize     = $state(true);
   let editsSaveMsg            = $state('');
 
-  // Ollama setup state (legacy — kept for settings save/load compatibility)
-  let ollamaReachable         = $state(null);
-  let ollamaModelPresent      = $state(null);
-  let ollamaModelPartial      = $state(false);
-  let ollamaPullState         = $state({ inFlight: false, pct: 0, status: '', error: '' });
-
   // Settings tab
   const cfgBin             = 'auto';
   let cfgLaunchLogin       = $state(false);
@@ -428,9 +422,12 @@
   const ZOOM_LEVELS = [100, 125, 150, 175, 200];
   let zoomIdx = $state(parseInt(localStorage.getItem('tt-zoom') ?? '0'));
 
-  function applyZoomAndSave() {
+  function applyZoom() {
     document.documentElement.style.zoom = `${ZOOM_LEVELS[zoomIdx]}%`;
     localStorage.setItem('tt-zoom', String(zoomIdx));
+  }
+  function applyZoomAndSave() {
+    applyZoom();
     initWindowSizeLimits();
   }
   function zoomIn()  { if (zoomIdx < ZOOM_LEVELS.length - 1) { zoomIdx++; applyZoomAndSave(); } }
@@ -438,10 +435,7 @@
 
   // Zoom CSS + localStorage sync for any zoomIdx write (Settings tab buttons
   // or any other binding). Runs on mount too, so the CSS is consistent.
-  $effect(() => {
-    document.documentElement.style.zoom = `${ZOOM_LEVELS[zoomIdx]}%`;
-    localStorage.setItem('tt-zoom', String(zoomIdx));
-  });
+  $effect(() => { applyZoom(); });
 
   let outerEl = $state(null);
   let settingsContentEl = $state(null);
@@ -639,32 +633,6 @@
     saveEdits();
   }
 
-  // ── Ollama setup helpers ───────────────────────────────────────────────────
-
-  async function refreshOllamaSetup() {
-    const ping = await commands.pingOllama();
-    if (ping.status === 'error') {
-      ollamaReachable = false;
-      ollamaModelPresent = null;
-      ollamaModelPartial = false;
-      return;
-    }
-    ollamaReachable = ping.data.reachable;
-    if (ping.data.reachable) {
-      const model = cfgLlmModel || 'llama3.2:3b';
-      const res = await commands.checkOllamaModel(model);
-      ollamaModelPresent = res.status === 'ok' ? res.data : false;
-      ollamaModelPartial = ollamaModelPresent
-        ? await commands.checkOllamaPartialBlobs()
-        : false;
-    } else {
-      ollamaModelPresent = null;
-      ollamaModelPartial = false;
-    }
-  }
-
-
-
   // ── Settings ──────────────────────────────────────────────────────────────
 
   async function openSettings(loadAudioDevices = true) {
@@ -815,7 +783,7 @@
   /**
    * Centralized dispatch for Tauri backend events.
    * Owns all mutations to recording, transcribing, transcriptError, history,
-   * uiErrors, filteredEntry, downloadProgress, and ollamaPullState.
+   * uiErrors, filteredEntry, downloadProgress.
    * Each onMount listener is a one-liner → this function.
    */
   function applyBackendEvent(name, payload) {
@@ -993,9 +961,6 @@
         pendingTimeouts.add(t9);
         break;
 
-      case 'ollama-pull-progress':
-        ollamaPullState = { inFlight: true, pct: payload.pct, status: payload.status };
-        break;
     }
   }
 
@@ -1074,7 +1039,11 @@
         if (e.key === 'Escape' && !e.defaultPrevented) {
           // Escape still belongs to recording cancellation and open modals.
           // Hide only when the main window is otherwise idle and unobstructed.
-          if (!recording && !transcribing && !aboutOpen && !noModelPopupOpen && !resetOpen) {
+          // Close the topmost open modal first; hide only when none is open.
+          if (resetOpen)            { e.preventDefault(); closeReset(); }
+          else if (aboutOpen)       { e.preventDefault(); closeAbout(); }
+          else if (noModelPopupOpen){ e.preventDefault(); closeNoModelPopup(); }
+          else if (!recording && !transcribing) {
             e.preventDefault();
             getCurrentWindow().hide();
           }
@@ -1114,7 +1083,6 @@
       listenTracked('recording-too-short',      (e) => applyBackendEvent('recording-too-short', e.payload));
       listenTracked('device-lost',              () => applyBackendEvent('device-lost'));
       listenTracked('open-history',             () => switchTab('history'));
-      listenTracked('ollama-pull-progress',     (e) => applyBackendEvent('ollama-pull-progress', e.payload));
 
       // Re-check readiness on window focus — catches "user revoked permission
       // between sessions" or "model file deleted" without paying for constant
@@ -1135,11 +1103,8 @@
       });
       // Initial check — replaces the default `showOnboarding = true` once the
       // backend confirms what's actually granted.
-      recheckReadiness().then(async () => {
+      recheckReadiness().then(() => {
         logUi('app-ready', platform);
-        if (!showOnboarding) {
-          // prewarmOllama removed — legacy LLM classifier no longer used
-        }
       });
       syncAppStateFromBackend();
 

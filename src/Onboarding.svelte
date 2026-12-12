@@ -102,19 +102,23 @@
   }
 
   function startPolling() {
-    if (pollHandle) return;
+    if (pollHandle || destroyed) return;
     pollHandle = setInterval(refresh, 1000);
   }
   function stopPolling() {
     if (pollHandle) { clearInterval(pollHandle); pollHandle = null; }
   }
 
+  let destroyed = false;
   onMount(async () => {
     await ensureParakeetBackend();
+    if (destroyed) return;
     await refresh();
+    if (destroyed) return;
     startPolling();
   });
   onDestroy(() => {
+    destroyed = true;
     stopPolling();
   });
 

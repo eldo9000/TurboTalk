@@ -19,7 +19,7 @@
     "install:app": "node scripts/install-macos-app.mjs",
     "local-install": "npm run package:app && npm run install:app",
     "bump-version": "node scripts/bump-version.mjs",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit && svelte-check --tsconfig ./tsconfig.json"
   },
   "dependencies": {
     "@fontsource/geist": "^5.2.8",
@@ -35,6 +35,7 @@
     "@tailwindcss/vite": "^4",
     "@tauri-apps/cli": "^2",
     "svelte": "^5",
+    "svelte-check": "^4.8.0",
     "tailwindcss": "^4",
     "typescript": "^5",
     "vite": "^8"

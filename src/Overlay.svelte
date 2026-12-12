@@ -258,7 +258,12 @@ import { invoke } from '@tauri-apps/api/core';
     draw();
   }
 
-  onMount(async () => {
+  onMount(() => {
+    let disposed = false;
+    const unlisteners = [];
+    // Collect unlisten fns even when listen() resolves after unmount.
+    const uns = { push(u) { if (disposed) u(); else unlisteners.push(u); } };
+    const init = async () => {
     const win = getCurrentWindow();
     const dpr = window.devicePixelRatio || 1;
     draw();
@@ -270,8 +275,9 @@ import { invoke } from '@tauri-apps/api/core';
       overlaySize      = cfg.overlay_size ?? 'medium';
       overlayPosition  = cfg.overlay_position ?? 'bottom';
     } catch (_) { /* keep defaults */ }
+    if (disposed) return;
 
-    const uns = [];
+
 
     // Backend emits ptt-armed BEFORE ptt-down only when whisper-server is
     // still loading (cold start). On the warm path ptt-down fires directly
@@ -506,12 +512,16 @@ import { invoke } from '@tauri-apps/api/core';
       overlayPosition  = e.payload?.overlay_position ?? 'bottom';
     }).then(u => uns.push(u));
 
+    };
+    init();
+
     return () => {
+      disposed = true;
       logOverlay('component_destroy', { mode, job_id: currentJobId });
       clearInterval(elapsedTimer);
       clearTimeout(flashTimer);
       clearTimeout(idleTimer);
-      uns.forEach(u => u());
+      unlisteners.splice(0).forEach(u => u());
     };
   });
 </script>
