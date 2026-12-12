@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "turbotalk-code-intel": {
+      "command": "node",
+      "args": ["tools/code-intel/src/mcp-server.mjs"],
+      "env": {
+        "CODE_INTEL_ROOT": "."
+      }
+    }
+  }
+}

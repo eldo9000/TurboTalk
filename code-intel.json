@@ -1,0 +1,87 @@
+{
+  "_comment": "Settings for tools/code-intel. The app is found from src-tauri/tauri.conf.json, so only layer rules live here. A file belongs to the first layer whose paths match it; list narrow layers first. First draft 2026-12-12: run `node tools/code-intel/src/cli.mjs layers` to see current violations before tightening.",
+  "layers": [
+    {
+      "name": "frontend-entry",
+      "paths": [
+        "src/main.js"
+      ],
+      "may_not_import": []
+    },
+    {
+      "name": "ui",
+      "paths": [
+        "src/**/*.svelte"
+      ],
+      "may_not_import": []
+    },
+    {
+      "name": "frontend-lib",
+      "paths": [
+        "src/lib/**/*.ts",
+        "src/bindings.ts"
+      ],
+      "may_not_import": [
+        "ui"
+      ]
+    },
+    {
+      "name": "persistence",
+      "paths": [
+        "src-tauri/src/settings.rs",
+        "src-tauri/src/session_metrics.rs",
+        "src-tauri/src/diagnostic_log.rs",
+        "src-tauri/src/startup_logging.rs",
+        "src-tauri/src/theme.rs"
+      ],
+      "may_not_import": [
+        "pipeline",
+        "platform",
+        "shell"
+      ]
+    },
+    {
+      "name": "pipeline",
+      "paths": [
+        "src-tauri/src/audio.rs",
+        "src-tauri/src/audio_finalizer.rs",
+        "src-tauri/src/vad.rs",
+        "src-tauri/src/transcribe.rs",
+        "src-tauri/src/transcribe_backends/**/*.rs",
+        "src-tauri/src/cleanup.rs",
+        "src-tauri/src/pre_format.rs",
+        "src-tauri/src/ollama.rs"
+      ],
+      "may_not_import": [
+        "shell"
+      ]
+    },
+    {
+      "name": "platform",
+      "paths": [
+        "src-tauri/src/hotkey.rs",
+        "src-tauri/src/hotkey_win32.rs",
+        "src-tauri/src/paste/**/*.rs",
+        "src-tauri/src/permissions.rs",
+        "src-tauri/src/macos_input_monitoring.rs",
+        "src-tauri/src/media_control.rs"
+      ],
+      "may_not_import": [
+        "pipeline",
+        "shell"
+      ]
+    },
+    {
+      "name": "shell",
+      "paths": [
+        "src-tauri/src/lib.rs",
+        "src-tauri/src/main.rs",
+        "src-tauri/src/recorder.rs",
+        "src-tauri/src/tray.rs",
+        "src-tauri/src/windowing.rs",
+        "src-tauri/src/diagnostics.rs"
+      ],
+      "may_not_import": []
+    }
+  ]
+}

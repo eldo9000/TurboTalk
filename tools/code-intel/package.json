@@ -1,0 +1,18 @@
+{
+  "name": "turbotalk-code-intel",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Code intelligence for Tauri + Svelte repos (Flicker, TurboTalk, LibreWin-OS): Svelte/TS references (markup included), the frontend <-> Rust Tauri command map, and layer rules. Internal tool, not shipped.",
+  "type": "module",
+  "bin": {
+    "turbotalk-code-intel": "src/cli.mjs",
+    "turbotalk-code-intel-mcp": "src/mcp-server.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "audit": "node src/cli.mjs audit"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

@@ -2,11 +2,19 @@
 
 All skills live in `../Business-OS/skills/<name>/SKILL.md`. Before any task, scan this directory for available skills. Key ones:
 
-- **`/go`** — Universal entry point. Always start here unless you know exactly what you're doing.
 - **`/clean-launch`** — Kill stale caches, reinstall deps, start dev server fresh.
 - **`/cp`** — Collect, commit, push.
 
 To load a skill: `Read` its SKILL.md and follow instructions.
+
+## Code intelligence
+
+- **codebase-memory** (global MCP): graph of the whole repo, Rust included. `search_graph` / `trace_path` /
+  `get_code_snippet` for "who calls this" in Rust. Project name is the repo path; it auto-refreshes.
+- **code-intel** (`tools/code-intel/`, MCP `turbotalk-code-intel` in `.mcp.json`): Svelte markup references and the
+  frontend <-> Rust Tauri command boundary. Run `node tools/code-intel/src/cli.mjs audit` after adding, renaming or
+  removing a Tauri command or changing its parameters; `layers` checks the layer rules in `code-intel.json`
+  (not a gate: it has known violations). Copied from Flicker's `tools/code-intel`; Flicker's copy is upstream.
 
 ## Context
 
