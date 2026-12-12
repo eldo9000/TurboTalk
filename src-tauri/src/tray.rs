@@ -186,7 +186,7 @@ pub fn build(app: &tauri::App) -> tauri::Result<TrayIcon> {
     // sync the tray menu item text.
     {
         let slot = crate::LAUNCH_MENU_ITEM.get_or_init(|| std::sync::Mutex::new(None));
-        *slot.lock().unwrap() = Some(launch_item.clone());
+        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(launch_item.clone());
     }
     let show_item = MenuItem::with_id(app, "show", "Show TurboTalk", true, None::<&str>)?;
     let restart_item = MenuItem::with_id(app, "restart", "Restart", true, None::<&str>)?;

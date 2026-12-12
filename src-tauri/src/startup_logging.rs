@@ -4,9 +4,7 @@
 // orchestrating Tauri lifecycle.  Owns the tracing subscriber, rolling-file
 // appenders, and the LOG_DIR_CELL static that the health watchdog reads.
 
-#[cfg(debug_assertions)]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
@@ -63,13 +61,10 @@ pub fn init() -> PathBuf {
             let (main_nb, main_guard) = tracing_appender::non_blocking(main_appender);
             let (error_nb, error_guard) = tracing_appender::non_blocking(error_appender);
 
-            #[cfg(debug_assertions)]
             let mut log_guards = vec![main_guard, error_guard];
-            #[cfg(not(debug_assertions))]
-            let log_guards = vec![main_guard, error_guard];
 
-            // Transcript debug log (dev-only, kept off the tracing pipeline).
-            #[cfg(debug_assertions)]
+            // Transcript debug log (writes only when `log_transcripts` is on;
+            // kept off the tracing pipeline).
             if let Some(guard) = build_transcript_writer(&log_dir) {
                 log_guards.push(guard);
             }
@@ -101,10 +96,7 @@ pub fn init() -> PathBuf {
 
             // Transcript debug log is also best-effort; skip if the main
             // appenders already failed (filesystem won't accept this one).
-            #[cfg(debug_assertions)]
-            {
-                let _ = build_transcript_writer(&log_dir);
-            }
+            let _ = build_transcript_writer(&log_dir);
         }
     }
 
@@ -125,10 +117,9 @@ pub fn init() -> PathBuf {
     log_dir
 }
 
-/// Build the transcript debug-writer (dev-only).  Returns `None` if the
+/// Build the transcript debug-writer (only written to when `log_transcripts` is on).  Returns `None` if the
 /// filesystem rejects the file — transcript logging is diagnostic sugar, not
 /// part of the dictation pipeline, so this is never fatal.
-#[cfg(debug_assertions)]
 fn build_transcript_writer(log_dir: &Path) -> Option<tracing_appender::non_blocking::WorkerGuard> {
     match RollingFileAppender::builder()
         .rotation(Rotation::DAILY)

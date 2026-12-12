@@ -66,34 +66,12 @@ pub fn try_inject(text: &str) -> anyhow::Result<Option<()>> {
         return Ok(Some(()));
     }
 
+    // No AXValue fallback: setting AXValue replaces the entire field contents,
+    // which would destroy whatever the user already typed. Fall through to the
+    // clipboard tier instead.
     tracing::debug!(
-        "[ax_inject] AXSelectedText failed (err={}), trying AXValue",
+        "[ax_inject] AXSelectedText failed (err={}); element does not support AX text injection",
         err_selected
-    );
-
-    let attr_value = CFString::new("AXValue");
-    let err_value = unsafe {
-        AXUIElementSetAttributeValue(
-            focused,
-            attr_value.as_concrete_TypeRef(),
-            cf_text.as_CFTypeRef(),
-        )
-    };
-
-    if err_value == AX_SUCCESS {
-        tracing::info!(
-            "[ax_inject] injected {} chars via AXValue",
-            text.len()
-        );
-        unsafe {
-            CFRelease(focused);
-        }
-        return Ok(Some(()));
-    }
-
-    tracing::debug!(
-        "[ax_inject] AXValue also failed (err={}), element does not support AX text injection",
-        err_value
     );
     unsafe {
         CFRelease(focused);

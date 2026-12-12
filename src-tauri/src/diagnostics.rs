@@ -32,12 +32,8 @@ pub struct DiagnosticsResult {
     /// description if it could not be resolved.
     pub sidecar_path: String,
 
-    /// Cleanup mode from Settings: "off", "regex", or "text_formatter".
+    /// Cleanup mode from Settings: "off" or "text_formatter".
     pub cleanup_mode: String,
-
-    /// Ollama reachability (legacy — Ollama is no longer used by the
-    /// TextFormatter mode). Kept for diagnostics on existing Ollama config.
-    pub ollama_status: String,
 
     /// "supported" on macOS; "unsupported" on other platforms.
     pub paste_capability: String,
@@ -64,8 +60,8 @@ pub struct DiagnosticsResult {
     /// "running", "not running", or "unknown (prewarm in flight)".
     pub whisper_server_running: String,
 
-    /// Paste injection method: "CGEventPost Cmd+V", "enigo Ctrl+V",
-    /// "unsupported (wayland)".
+    /// Paste injection method (macOS: AX injection then clipboard + Cmd+V; "enigo Ctrl+V";
+    /// "unsupported (wayland)").
     pub paste_method: String,
 }
 
@@ -129,37 +125,6 @@ fn is_executable(p: &std::path::Path) -> bool {
     #[cfg(not(unix))]
     {
         true
-    }
-}
-
-fn ollama_version_endpoint(raw_url: &str) -> anyhow::Result<url::Url> {
-    crate::ollama::validate_ollama_url(raw_url)?
-        .join("api/version")
-        .map_err(|e| anyhow::anyhow!("could not build Ollama diagnostics URL: {e}"))
-}
-
-async fn check_ollama_status(raw_url: &str) -> String {
-    let endpoint = match ollama_version_endpoint(raw_url) {
-        Ok(endpoint) => endpoint,
-        Err(e) => return format!("unreachable: invalid Ollama URL: {e}"),
-    };
-
-    match reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(2))
-        .connect_timeout(std::time::Duration::from_secs(2))
-        .build()
-    {
-        Ok(client) => match client.get(endpoint).send().await {
-            Ok(resp) => {
-                if resp.status().is_success() || resp.status().as_u16() < 500 {
-                    "reachable".to_string()
-                } else {
-                    format!("unreachable: HTTP {}", resp.status())
-                }
-            }
-            Err(e) => format!("unreachable: {}", e),
-        },
-        Err(e) => format!("error building client: {}", e),
     }
 }
 
@@ -323,7 +288,7 @@ fn check_whisper_server_running() -> String {
 fn collect_paste_method() -> String {
     #[cfg(target_os = "macos")]
     {
-        "CGEventPost Cmd+V".into()
+        "AX injection, else clipboard + Cmd+V (System Events)".into()
     }
 
     #[cfg(target_os = "linux")]
@@ -379,13 +344,6 @@ pub async fn run_diagnostics() -> DiagnosticsResult {
         crate::settings::CleanupMode::TextFormatter => "text_formatter".to_string(),
     };
 
-    // ── Ollama reachability (legacy) ──────────────────────────────────────────
-    let ollama_status = if cfg.cleanup.ollama_url.is_empty() {
-        String::new()
-    } else {
-        check_ollama_status(&cfg.cleanup.ollama_url).await
-    };
-
     // ── Paste capability ─────────────────────────────────────────────────────
     let paste_capability = if cfg!(target_os = "macos") {
         "supported"
@@ -410,7 +368,6 @@ pub async fn run_diagnostics() -> DiagnosticsResult {
         sidecar_available,
         sidecar_path,
         cleanup_mode,
-        ollama_status,
         paste_capability,
         os_version,
         keyboard_layout,
@@ -419,47 +376,5 @@ pub async fn run_diagnostics() -> DiagnosticsResult {
         default_input_sample_rate,
         whisper_server_running,
         paste_method,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ollama_diagnostics_accepts_loopback_urls() {
-        assert_eq!(
-            ollama_version_endpoint("http://localhost:11434")
-                .expect("localhost")
-                .as_str(),
-            "http://localhost:11434/api/version"
-        );
-        assert_eq!(
-            ollama_version_endpoint("http://127.0.0.1:11434")
-                .expect("ipv4 loopback")
-                .as_str(),
-            "http://127.0.0.1:11434/api/version"
-        );
-        assert_eq!(
-            ollama_version_endpoint("http://[::1]:11434")
-                .expect("ipv6 loopback")
-                .as_str(),
-            "http://[::1]:11434/api/version"
-        );
-    }
-
-    #[test]
-    fn ollama_diagnostics_rejects_non_loopback_urls() {
-        for url in [
-            "http://10.0.0.1:11434",
-            "http://192.168.1.50:11434",
-            "http://169.254.169.254/latest/meta-data",
-            "https://example.com",
-        ] {
-            assert!(
-                ollama_version_endpoint(url).is_err(),
-                "diagnostics must not permit outbound Ollama probe to {url}"
-            );
-        }
     }
 }

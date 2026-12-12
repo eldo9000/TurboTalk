@@ -6,7 +6,7 @@
 //   Windows: Clipboard snapshot + window activation + Ctrl+V via enigo.
 //   Linux: Legacy arboard + enigo (unchanged).
 //
-// This module supersedes the old monolithic paste.rs (now legacy.rs).
+// `legacy.rs` holds the Linux paste and `frontmost_app()` (used by hotkey.rs).
 
 mod legacy;
 
@@ -15,10 +15,6 @@ mod legacy;
 pub mod ax_inject;
 #[cfg(target_os = "macos")]
 pub mod clipboard;
-#[cfg(target_os = "macos")]
-pub mod focus_capture;
-#[cfg(target_os = "macos")]
-pub mod keyboard_layout;
 #[cfg(target_os = "macos")]
 pub mod synthetic_keys;
 
@@ -51,7 +47,7 @@ where
             let _ = tx.send(f());
         })
         .map_err(|e| anyhow::anyhow!("run_on_main_thread failed: {e:?}"))?;
-    rx.recv()
+    rx.recv_timeout(std::time::Duration::from_secs(3))
         .map_err(|e| anyhow::anyhow!("main thread result recv failed: {e}"))?
 }
 
@@ -90,29 +86,16 @@ pub fn paste(text: &str, app: &tauri::AppHandle) -> anyhow::Result<bool> {
 
     // ── Tier 2: Clipboard + Cmd+V ────────────────────────────────────────
     //
-    // Standard pasteboard path: save clipboard, write transcript, activate the
-    // target app, send Cmd+V, then restore clipboard with changeCount guard.
+    // Standard pasteboard path: snapshot the clipboard, write the transcript
+    // (marked transient/concealed), send Cmd+V to whatever app is frontmost,
+    // then restore the clipboard with a changeCount guard.
     //
-    // Clipboard operations use native NSPasteboard on the main thread via
-    // dispatch_native(), falling back to pbcopy/pbpaste on failure.
+    // NSPasteboard work runs on the main thread via dispatch_native(); if the
+    // native snapshot/write fails we fall back to pbcopy and skip restore.
 
-    let focus = focus_capture::snapshot();
-    if focus.pid > 0 {
-        tracing::debug!(
-            "[paste] activating app pid={} ({} {})",
-            focus.pid,
-            focus.bundle_id.as_deref().unwrap_or("?"),
-            focus.app_name.as_deref().unwrap_or("?"),
-        );
-        focus_capture::activate_app(&focus);
-    }
-
-    // Try native NSPasteboard module with main-thread dispatch.
-    // If native snapshot fails, fall back to pbcopy for writing and skip restore.
     let mut native_snapshot: Option<clipboard::native::PasteboardSnapshot> =
         match dispatch_native(app, clipboard::native::snapshot) {
             Ok(s) => {
-                // Native snapshot succeeded — also write via native.
                 let text_owned = text.to_string();
                 if let Err(e) = dispatch_native(app, move || {
                     clipboard::native::write_text(&text_owned)
@@ -144,7 +127,10 @@ pub fn paste(text: &str, app: &tauri::AppHandle) -> anyhow::Result<bool> {
     synthetic_keys::post_cmd_v();
 
     if ax_trusted && crate::settings::load().restore_clipboard {
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        // Cmd+V is delivered asynchronously and slow apps (Electron, Xcode) can
+        // read the pasteboard well after the key event; restoring too early
+        // pastes the *old* clipboard. 800 ms covers those at negligible cost.
+        std::thread::sleep(std::time::Duration::from_millis(800));
         if let Some(snapshot) = native_snapshot {
             match dispatch_native(app, move || {
                 clipboard::native::restore_if_untouched(&snapshot)

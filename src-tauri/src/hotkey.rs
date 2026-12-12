@@ -846,9 +846,9 @@ pub(crate) mod common {
 
             // Emit the ptt-down events and tray icon *before* the frontmost-app
             // query so the recording indicator lands immediately.
-            // `frontmost_app()` spawns osascript (~50-200ms);
-            // audio capture is already running, so moving it after is a
-            // pure latency win with no data loss.
+            // The frontmost-app query below is best-effort (NSWorkspace, main
+            // thread only); audio capture is already running, so doing it
+            // after the indicator is a pure latency win with no data loss.
             tray::set_tray_icon(&tray, TrayState::Recording);
             // Position before ptt-down so the red recording overlay renders on
             // the monitor currently under the mouse pointer.
@@ -1641,7 +1641,7 @@ impl Controller {
     }
 
     /// Arm hold-to-cancel if the recorder is busy. Does nothing otherwise.
-    /// HoldController also arms ptt_up suppression; ToggleController does not.
+    /// Only HoldController also arms ptt_up suppression; Toggle and Auto do not.
     pub fn arm_hold_cancel_if_busy(&self) {
         match self {
             Self::Hold(c) => c.arm_hold_cancel_if_busy(),
@@ -1889,8 +1889,8 @@ impl AutoController {
         }
     }
 
-    /// Arm hold-to-cancel if busy. Auto mode can receive a key-up, so arm
-    /// ptt_up suppression like Hold mode does.
+    /// Arm hold-to-cancel if busy. Unlike Hold mode this does NOT arm ptt_up
+    /// suppression (only the cancel timer is armed).
     pub fn arm_hold_cancel_if_busy(&self) {
         if common::should_arm_hold_cancel(&self.hold.recorder) {
             common::arm_hold_cancel(&self.hold.recorder, &self.hold.tray_icon, &self.hold.app);
@@ -1922,7 +1922,7 @@ mod imp {
     use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
     use std::sync::Arc;
 
-    use tauri::{tray::TrayIcon, AppHandle, Manager};
+    use tauri::{tray::TrayIcon, AppHandle};
 
     #[link(name = "ApplicationServices", kind = "framework")]
     extern "C" {
@@ -2357,22 +2357,10 @@ mod imp {
             )
         };
 
-        // Escape cancels an active recording, or hides the focused main window
-        // while idle. Other focused applications are left untouched.
-        if let CGEventType::KeyDown = etype {
-            if keycode == ESCAPE_KEYCODE {
-                let was_busy = recorder.state().is_busy();
-                if cancel_on_esc {
-                    controller.cancel_if_busy();
-                }
-                if !was_busy {
-                    if let Some(window) = app.get_webview_window("main") {
-                        if window.is_focused().unwrap_or(false) {
-                            let _ = window.hide();
-                        }
-                    }
-                }
-            }
+        // Escape cancels an active recording. Hiding the main window on Escape
+        // is decided by the frontend (it closes modals first).
+        if matches!(etype, CGEventType::KeyDown) && keycode == ESCAPE_KEYCODE && cancel_on_esc {
+            controller.cancel_if_busy();
         }
 
         if let Some(fkc) = fkey_code {
@@ -2505,7 +2493,16 @@ mod imp {
                         let keycode =
                             event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE);
                         let flags = event.get_flags();
-                        let _ = evt_tx_cb.send(TapEvent { keycode, flags, etype });
+                        // Never block the tap callback: if the processor is
+                        // backed up, drop the event rather than stall the
+                        // system-wide event stream (macOS would disable the tap).
+                        if evt_tx_cb.try_send(TapEvent { keycode, flags, etype }).is_err() {
+                            tracing::warn!("[hotkey] tap event dropped (processor backlog)");
+                        }
+                        // The tap never modifies or swallows events. It stays
+                        // `Default` (not `ListenOnly`) because ListenOnly taps need
+                        // Input Monitoring rather than Accessibility, which would
+                        // change the permission model.
                         None
                     },
                 );

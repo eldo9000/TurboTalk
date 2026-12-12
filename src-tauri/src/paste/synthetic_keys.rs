@@ -2,7 +2,7 @@
 // EXC_BREAKPOINT on macOS 26 from ad-hoc signed binaries — the
 // CoreGraphics event creation path requires entitlements unavailable
 // to this build.  We use osascript instead, which works without extra
-// entitlements (same path as focus_capture::activate_app).
+// entitlements (osascript System Events).
 
 pub fn post_cmd_v() {
     let script = "tell application \"System Events\" to keystroke \"v\" using command down";

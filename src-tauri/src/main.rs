@@ -2,8 +2,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    // Single-instance guard: exit silently if another TurboTalk is running.
-    // Uses a named mutex (Windows) or a PID file (macOS/Linux).
+    // Single-instance guard (Windows only): exit silently if another TurboTalk
+    // is running, via a named mutex. macOS/Linux have no guard here.
     #[cfg(target_os = "windows")]
     {
         use std::ffi::CString;
@@ -55,6 +55,11 @@ fn main() {
             eprintln!("(backtrace unavailable)");
         }
         eprintln!("=== END TURBOTALK PANIC ===");
+        // Also persist to the emergency log so a panic in a packaged build
+        // (no visible stderr) leaves a trace. Location + message only.
+        turbotalk_lib::diagnostic_log::emergency_trace(format!(
+            "[panic] {loc}: {payload}"
+        ));
     }));
 
     turbotalk_lib::run();

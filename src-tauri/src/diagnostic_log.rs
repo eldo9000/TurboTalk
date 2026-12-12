@@ -15,6 +15,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tracing_appender::non_blocking::NonBlocking;
 
 const MAX_CLIENT_EVENTS: usize = 500;
+/// Rotate `emergency.log` past this size (one `.1` generation is kept).
+const MAX_EMERGENCY_LOG_BYTES: u64 = 1024 * 1024;
 const MAX_LOG_TAIL_BYTES: usize = 2 * 1024 * 1024;
 
 static CLIENT_EVENTS: OnceLock<Mutex<VecDeque<String>>> = OnceLock::new();
@@ -30,8 +32,8 @@ pub const MAIN_LOG_PREFIX: &str = "turbotalk";
 pub const ERROR_LOG_PREFIX: &str = "errors";
 /// Filename prefix for the transcript debug log (`transcripts.YYYY-MM-DD.log`).
 ///
-/// TEMPORARY (planned removal): captures full transcript text so we can chase
-/// repetition / cut-off / mistranslation quirks locally in debug builds. This
+/// Opt-in via `Config.log_transcripts` (default off): captures full transcript
+/// text so repetition / cut-off / mistranslation quirks can be chased locally. This
 /// file is **local-only** — it is written through a dedicated sink (never
 /// `tracing`), uses its own filename prefix, and is deliberately excluded from
 /// every uploaded diagnostic/bug report. Nothing a user dictates leaves their
@@ -54,9 +56,13 @@ pub fn init_transcript_writer(writer: NonBlocking) {
 }
 
 /// Append one transcript to the local-only transcript debug log. No-op unless
-/// the debug-only writer is installed. See [`TRANSCRIPT_LOG_PREFIX`] for the
+/// the writer is installed and `log_transcripts` is on. See [`TRANSCRIPT_LOG_PREFIX`] for the
 /// privacy contract — this content is never uploaded.
 pub fn record_transcript(backend: &str, text: &str, rejection_dbg: &str) {
+    // Opt-in (Config.log_transcripts, default off) in every build type.
+    if !crate::settings::load().log_transcripts {
+        return;
+    }
     let guard = transcript_writer().lock();
     if let Some(writer) = guard.as_ref() {
         let mut writer = writer.clone();
@@ -115,21 +121,28 @@ fn epoch_ms() -> u128 {
 /// still tell us which hotkey/UI branch fired. Do not write transcript text
 /// here; event names, state names, durations, and character counts are OK.
 pub fn emergency_trace(line: impl AsRef<str>) {
+    use std::io::Write as _;
     let line = format!("{} {}\n", epoch_ms(), line.as_ref());
     eprint!("[tt-trace] {line}");
 
-    let paths = [log_dir().join("emergency.log"), PathBuf::from("/tmp/turbotalk-emergency.log")];
-    for path in paths {
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if let Ok(mut file) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-        {
-            let _ = file.write_all(line.as_bytes());
-        }
+    let path = log_dir().join("emergency.log");
+    if let Some(parent) = path.parent() {
+        let _ = crate::settings::create_private_dir_all(parent);
+    }
+    // Cap: once the file passes the limit, keep one previous generation
+    // (`emergency.log.1`) and start fresh.
+    if std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) > MAX_EMERGENCY_LOG_BYTES {
+        let _ = std::fs::rename(&path, path.with_file_name("emergency.log.1"));
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    if let Ok(mut file) = opts.open(&path) {
+        let _ = file.write_all(line.as_bytes());
     }
 }
 
@@ -258,16 +271,25 @@ fn backend_bundle_inventory() -> Vec<BackendBundleInventory> {
     out
 }
 
+/// Cap `detail` at 2000 bytes without splitting a UTF-8 character.
+fn truncate_detail(detail: String) -> String {
+    const MAX: usize = 2000;
+    if detail.len() <= MAX {
+        return detail;
+    }
+    let mut end = MAX;
+    while !detail.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &detail[..end])
+}
+
 #[tauri::command]
 #[specta::specta]
 pub fn log_client_event(event: String, detail: Option<String>) -> Result<(), String> {
     let detail = detail.unwrap_or_default();
     // Cap detail length so a runaway JSON blob cannot blow the ring buffer.
-    let detail = if detail.len() > 2000 {
-        format!("{}…", &detail[..2000])
-    } else {
-        detail
-    };
+    let detail = truncate_detail(detail);
     record_client_event(&event, &detail);
     Ok(())
 }
@@ -526,7 +548,8 @@ async fn upload_to_telegram(
         .multipart(form)
         .send()
         .await
-        .map_err(|e| e.to_string())?;
+        // The request URL embeds the bot token; strip it from the error.
+        .map_err(|e| e.without_url().to_string())?;
 
     if !resp.status().is_success() {
         let status = resp.status();
@@ -538,8 +561,8 @@ async fn upload_to_telegram(
 }
 
 /// Bundle the diagnostic report (with the tester's note) and upload it to the
-/// configured webhook. Always writes a local copy first so nothing is lost when
-/// the network or webhook is unavailable.
+/// configured Telegram chat (dev feature only). Always writes a local copy first
+/// so nothing is lost when the network is unavailable.
 ///
 /// Upload is gated behind the `dev-telegram-bugreport` Cargo feature — public
 /// release builds never embed Telegram credentials.

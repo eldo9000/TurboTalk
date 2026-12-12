@@ -19,21 +19,29 @@ pub mod diagnostics;
 pub mod hotkey;
 pub mod macos_input_monitoring;
 pub mod media_control;
-pub mod ollama;
 pub mod paste;
 pub mod permissions;
 pub mod recorder;
 pub mod session_metrics;
 pub mod settings;
 pub mod startup_logging;
-pub mod theme;
 pub mod transcribe;
 pub mod transcribe_backends;
 pub mod tray;
 pub mod vad;
 pub mod windowing;
 
-pub use theme::{get_accent, get_theme};
+#[tauri::command]
+#[specta::specta]
+fn get_theme() -> Result<String, String> {
+    Ok(shared::get_theme())
+}
+
+#[tauri::command]
+#[specta::specta]
+fn get_accent() -> Result<String, String> {
+    Ok(shared::get_accent())
+}
 
 /// Unified error channel for the frontend. Any backend error path that the
 /// user should see (failed save, malformed config, dropped history entry, etc.)
@@ -147,8 +155,17 @@ fn reset_warmup_cache(recorder_state: tauri::State<'_, RecorderState>) -> Result
 ///
 /// This is fire-and-forget with no error return — logging should never
 /// block or perturb the UI.
+/// Free-form JSON object from the overlay. The TS-facing type is declared as a
+/// string map only because specta's `serde_json` feature is not enabled; the
+/// overlay calls this via raw `invoke`, not the generated bindings.
+#[derive(serde::Deserialize, specta::Type)]
+#[serde(transparent)]
+struct OverlayDetail(#[specta(type = std::collections::HashMap<String, String>)] serde_json::Value);
+
 #[tauri::command]
-fn log_overlay_event(event: String, detail: serde_json::Value) {
+#[specta::specta]
+fn log_overlay_event(event: String, detail: OverlayDetail) {
+    let detail = detail.0;
     tracing::info!("[overlay] {event} detail={}", detail);
 }
 
@@ -252,7 +269,7 @@ fn set_launch_at_login(app: tauri::AppHandle, enabled: bool) -> Result<(), Strin
         "  Launch at Login"
     };
     if let Some(slot) = LAUNCH_MENU_ITEM.get() {
-        if let Some(item) = slot.lock().unwrap().as_ref() {
+        if let Some(item) = slot.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             let _ = item.set_text(label);
         }
     }
@@ -272,7 +289,7 @@ fn reset_turbotalk(
     let _ = app.autolaunch().disable();
     // Sync the tray menu item text.
     if let Some(slot) = LAUNCH_MENU_ITEM.get() {
-        if let Some(item) = slot.lock().unwrap().as_ref() {
+        if let Some(item) = slot.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             let _ = item.set_text("  Launch at Login");
         }
     }
@@ -351,6 +368,12 @@ async fn delete_model_file(path: String) -> Result<bool, String> {
     Ok(true)
 }
 
+/// A bundle dir may be deleted only if it is strictly inside the models base
+/// (never the base itself).
+fn is_deletable_bundle_dir(canon: &std::path::Path, canon_base: &std::path::Path) -> bool {
+    canon != canon_base && canon.starts_with(canon_base)
+}
+
 /// Delete an ONNX model bundle directory for Parakeet.
 ///
 /// `family` is "parakeet"; `variant` is the variant slug (e.g.
@@ -359,14 +382,24 @@ async fn delete_model_file(path: String) -> Result<bool, String> {
 /// `Ok(false)` when it was already gone.
 #[tauri::command]
 #[specta::specta]
-async fn delete_backend_model(family: String, variant: String) -> Result<bool, String> {
+async fn delete_backend_model(family: String, mut variant: String) -> Result<bool, String> {
     use crate::settings::BackendFamily;
 
     let (dir, base) = match family.to_lowercase().as_str() {
-        "parakeet" => (
-            crate::transcribe_backends::parakeet::variant_dir(&variant),
-            crate::transcribe_backends::parakeet::parakeet_models_dir(),
-        ),
+        "parakeet" => {
+            // Allow-list: only known variant slugs map to a directory, so a
+            // crafted `variant` ("", ".", "..", "a/b") can never name the
+            // models root or escape it.
+            let Some(parsed) = crate::transcribe_backends::parakeet::parse_variant(&variant)
+            else {
+                return Err(format!("unknown Parakeet variant {:?}", variant));
+            };
+            variant = parsed.name().to_string();
+            (
+                crate::transcribe_backends::parakeet::variant_dir(parsed.name()),
+                crate::transcribe_backends::parakeet::parakeet_models_dir(),
+            )
+        }
         other => return Err(format!("unsupported backend family {:?}", other)),
     };
 
@@ -384,7 +417,7 @@ async fn delete_backend_model(family: String, variant: String) -> Result<bool, S
         .canonicalize()
         .map_err(|e| format!("path error: {}", e))?;
     let canon_base = base.canonicalize().unwrap_or(base);
-    if !canon.starts_with(&canon_base) {
+    if !is_deletable_bundle_dir(&canon, &canon_base) {
         return Err("refusing to delete path outside the models directory".into());
     }
 
@@ -516,6 +549,35 @@ fn open_releases_page() -> Result<(), String> {
     Ok(())
 }
 
+/// Clears stale cancel requests for a download when it starts and when it ends
+/// (any exit path), so a cancel that arrived too late (or after completion)
+/// cannot abort the next download of the same model.
+struct CancelGuard<'a> {
+    set: &'a DownloadCancelSet,
+    keys: Vec<String>,
+}
+
+impl<'a> CancelGuard<'a> {
+    fn new(set: &'a DownloadCancelSet, keys: Vec<String>) -> Self {
+        {
+            let mut g = set.lock();
+            for k in &keys {
+                g.remove(k);
+            }
+        }
+        Self { set, keys }
+    }
+}
+
+impl Drop for CancelGuard<'_> {
+    fn drop(&mut self) {
+        let mut g = self.set.lock();
+        for k in &self.keys {
+            g.remove(k);
+        }
+    }
+}
+
 #[tauri::command]
 #[specta::specta]
 async fn download_model(
@@ -624,8 +686,11 @@ async fn download_model(
         }
     }
 
+    let _cancel_guard = CancelGuard::new(&cancel_set, vec![model_id.clone()]);
     let client = reqwest::Client::builder()
         .user_agent("TurboTalk/0.0.1")
+        .connect_timeout(std::time::Duration::from_secs(20))
+        .read_timeout(std::time::Duration::from_secs(60))
         .build()
         .map_err(|e| e.to_string())?;
 
@@ -916,8 +981,13 @@ async fn download_parakeet_model(
     }
 
     let event_name = format!("parakeet-{}", variant);
+    let mut cancel_keys = vec![event_name.clone()];
+    cancel_keys.extend(files.iter().map(|f| format!("{}-{}", event_name, f.local_name)));
+    let _cancel_guard = CancelGuard::new(&cancel_set, cancel_keys);
     let client = reqwest::Client::builder()
         .user_agent("TurboTalk/0.0.1")
+        .connect_timeout(std::time::Duration::from_secs(20))
+        .read_timeout(std::time::Duration::from_secs(60))
         .build()
         .map_err(|e| e.to_string())?;
 
@@ -1318,9 +1388,11 @@ pub(crate) static LAUNCH_MENU_ITEM: std::sync::OnceLock<
 /// Build the tauri-specta type-export descriptor. Lives in its own function
 /// so the `#[test]` regenerator below can call it without standing up the
 /// full Tauri runtime.
-#[cfg(any(debug_assertions, test))]
 fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
     tauri_specta::Builder::<tauri::Wry>::new().commands(tauri_specta::collect_commands![
+        get_theme,
+        get_accent,
+        log_overlay_event,
         get_config,
         save_config,
         prewarm_model,
@@ -1347,12 +1419,6 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         show_main_and_open_history,
         open_data_folder,
         open_releases_page,
-        ollama::check_ollama_model,
-        ollama::check_ollama_partial_blobs,
-        ollama::open_url,
-        ollama::ping_ollama,
-        ollama::prewarm_ollama,
-        ollama::pull_ollama_model,
         diagnostics::run_diagnostics,
         diagnostic_log::log_client_event,
         diagnostic_log::export_diagnostic_report,
@@ -1367,7 +1433,6 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         permissions::prompt_for_accessibility,
         permissions::reset_onboarding,
         permissions::clear_force_onboarding,
-        permissions::set_setup_complete,
         permissions::reset_tcc_entry,
     ])
 }
@@ -1381,12 +1446,12 @@ pub fn run() {
     // listed in `specta_builder()`. In debug builds, `.export()` writes
     // `src/bindings.ts` so adding/removing/renaming a field on `Config` (or
     // any sub-struct) shows up as a TypeScript compile error in the
-    // frontend. `get_theme`/`get_accent` stay free-form because the
-    // frontend reaches them through `@libre/ui`.
+    // frontend. `get_theme`/`get_accent` are called by `@libre/ui`.
+    let specta = specta_builder();
     #[cfg(debug_assertions)]
     {
         use specta_typescript::Typescript;
-        if let Err(e) = specta_builder().export(
+        if let Err(e) = specta.export(
             Typescript::default()
                 .header("// AUTO-GENERATED by tauri-specta. Do not edit by hand.\n// Run `cargo test --manifest-path src-tauri/Cargo.toml export_bindings`\n// (or launch the app in dev) to regenerate.\n"),
             "../src/bindings.ts",
@@ -1403,59 +1468,7 @@ pub fn run() {
             None,
         ))
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![
-            get_theme,
-            get_accent,
-            get_config,
-            save_config,
-            prewarm_model,
-            reset_warmup_cache,
-            simulate_rejection,
-            log_overlay_event,
-            scan_models_dir,
-            list_models_for_family,
-            get_launch_at_login,
-            set_launch_at_login,
-            reset_turbotalk,
-            list_audio_devices,
-            detect_logitech_mouse,
-            download_model,
-            cancel_download,
-            download_parakeet_model,
-            delete_model_file,
-            delete_backend_model,
-            load_history,
-            save_history,
-            copy_history_item,
-            cancel_recording,
-            start_recording,
-            stop_recording,
-            show_main_and_open_history,
-            open_data_folder,
-            open_releases_page,
-            ollama::check_ollama_model,
-            ollama::check_ollama_partial_blobs,
-            ollama::open_url,
-            ollama::ping_ollama,
-            ollama::prewarm_ollama,
-            ollama::pull_ollama_model,
-            diagnostics::run_diagnostics,
-            diagnostic_log::log_client_event,
-            diagnostic_log::export_diagnostic_report,
-            diagnostic_log::submit_bug_report,
-            diagnostic_log::open_logs_folder,
-            permissions::check_readiness,
-            permissions::request_microphone_permission,
-            permissions::request_input_monitoring_permission,
-            permissions::request_system_audio_permission,
-            permissions::open_system_settings,
-            permissions::restart_app,
-            permissions::prompt_for_accessibility,
-            permissions::reset_onboarding,
-            permissions::clear_force_onboarding,
-            permissions::set_setup_complete,
-            permissions::reset_tcc_entry,
-        ])
+        .invoke_handler(specta.invoke_handler())
         .setup(|app| {
             // ── Hide dock icon (tray-only app) ─────────────────────────────
             #[cfg(target_os = "macos")]
@@ -1473,12 +1486,19 @@ pub fn run() {
 
             // ── Config (write defaults on first run) ───────────────────────
             let cfg_result = settings::load_detailed();
-            let cfg = cfg_result.config;
-            if let Some(err_msg) = cfg_result.parse_error {
+            let cfg = cfg_result.config.clone();
+            if let Some(err_msg) = cfg_result.parse_error.clone() {
                 emit_ui_error(&app.handle().clone(), "config-parse", err_msg, true);
             }
-            if let Err(e) = settings::save(&cfg) {
-                tracing::warn!("[settings] could not write config: {:?}", e);
+            let persist = settings::should_persist_after_load(&cfg_result);
+            if persist {
+                if let Err(e) = settings::save(&cfg) {
+                    tracing::warn!("[settings] could not write config: {:?}", e);
+                }
+            } else {
+                tracing::warn!(
+                    "[settings] config failed to parse; leaving config.toml untouched (backup written)"
+                );
             }
             // Populate the process-wide settings cache so PTT-down readers
             // (audio.rs and friends) skip the per-press disk read. Idempotent.
@@ -1613,9 +1633,8 @@ pub fn run() {
 
             Ok(())
         })
-        // Close hides the main window instead of quitting — the Dock icon is
-        // the reliable way back in since the tray icon does not render on
-        // macOS 26. Right-click Dock → Quit to actually exit.
+        // Close hides the main window instead of quitting (tray-only app, no
+        // Dock icon). Reopen from the tray menu; quit from the tray menu too.
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let _ = window.hide();

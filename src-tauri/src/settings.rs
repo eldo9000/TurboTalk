@@ -83,6 +83,10 @@ pub struct Config {
     /// Restore the clipboard contents that existed before auto-paste. Defaults on.
     #[serde(default = "default_true")]
     pub restore_clipboard: bool,
+    /// Write every dictation transcript, in plaintext, to the local
+    /// `transcripts.*.log` debug files. Opt-in; defaults off.
+    #[serde(default)]
+    pub log_transcripts: bool,
 }
 
 fn default_sound_volume() -> f32 {
@@ -189,7 +193,7 @@ pub enum CleanupMode {
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct CleanupConfig {
     pub mode: CleanupMode,
-    /// Ollama URL for IPC commands (ping, check, pull models).
+    /// Legacy (Ollama support was removed); kept so existing config files and the frontend round-trip.
     pub ollama_url: String,
     pub classifier_model: String,
     /// Domain vocabulary for ASR prompt bias — words/phrases whisper tends to
@@ -389,6 +393,7 @@ impl Default for Config {
             show_splash: true,
             pause_media_on_dictate: true,
             restore_clipboard: true,
+            log_transcripts: false,
         }
     }
 }
@@ -421,7 +426,9 @@ pub(crate) fn config_path() -> PathBuf {
 }
 
 /// Platform-aware data directory:
-/// - macOS/Linux: `~/.config/turbotalk/`
+/// `dirs::config_dir()/turbotalk`:
+/// - macOS: `~/Library/Application Support/turbotalk/`
+/// - Linux: `~/.config/turbotalk/`
 /// - Windows: `%APPDATA%/turbotalk/`
 pub fn data_dir() -> PathBuf {
     dirs::config_dir()
@@ -455,33 +462,34 @@ pub fn create_private_dir_all(path: &std::path::Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Write `contents` to `path`, creating the file with owner-only permissions
-/// (0o600) on Unix (macOS/Linux). On Windows uses standard file creation
-/// since `%APPDATA%` is user-profile-scoped.
-///
-/// Uses `OpenOptionsExt::mode` on Unix so the file is created with restricted
-/// permissions from the start, avoiding the race between `std::fs::write`
-/// (default 0o644) and a subsequent `set_permissions`.
+/// Atomically write `contents` to `path`: write a sibling temp file (owner-only
+/// 0o600 on Unix, fsynced), then rename over the target. A crash mid-write
+/// leaves the old file intact instead of a truncated one.
 pub fn write_private_file(path: &std::path::Path, contents: &[u8]) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::fs::OpenOptions;
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(path)?;
+    use std::io::Write;
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".into());
+    let tmp = path.with_file_name(format!(".{file_name}.{}.tmp", std::process::id()));
+    let result = (|| {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&tmp)?;
         file.write_all(contents)?;
         file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
-    #[cfg(not(unix))]
-    {
-        std::fs::write(path, contents)?;
-    }
-    Ok(())
+    result
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
@@ -741,14 +749,47 @@ fn copy_dir_recursively(src: &std::path::Path, dst: &std::path::Path) -> std::io
     Ok(())
 }
 
+/// Copy an unparseable config to `<name>.bad-<epoch_secs>` next to it so a
+/// later save (which replaces `config.toml`) cannot destroy the user's data.
+/// Returns the backup path on success.
+fn backup_bad_config_at(path: &std::path::Path) -> Option<PathBuf> {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let name = path.file_name()?.to_string_lossy().into_owned();
+    let backup = path.with_file_name(format!("{name}.bad-{secs}"));
+    let bytes = std::fs::read(path).ok()?;
+    write_private_file(&backup, &bytes).ok()?;
+    Some(backup)
+}
+
+/// True when it is safe to rewrite `config.toml` right after loading (startup
+/// "write defaults on first run"). A config that failed to parse must NOT be
+/// overwritten with defaults.
+pub fn should_persist_after_load(result: &LoadConfigResult) -> bool {
+    result.parse_error.is_none()
+}
+
 pub fn load_detailed() -> LoadConfigResult {
     migrate_data_dir();
     let path = config_path();
-    let Ok(contents) = std::fs::read_to_string(&path) else {
-        return LoadConfigResult {
-            config: Config::default(),
-            parse_error: None,
-        };
+    let contents = match std::fs::read_to_string(&path) {
+        Ok(c) => c,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return LoadConfigResult {
+                config: Config::default(),
+                parse_error: None,
+            };
+        }
+        Err(e) => {
+            return LoadConfigResult {
+                config: Config::default(),
+                parse_error: Some(format!(
+                    "config.toml could not be read; defaults used: {e}"
+                )),
+            };
+        }
     };
     // First attempt: strict parse.
     let strict_err = match toml::from_str::<Config>(&contents) {
@@ -771,6 +812,11 @@ pub fn load_detailed() -> LoadConfigResult {
             e.to_string()
         }
     };
+
+    // Keep a copy of the file we could not parse before anything can replace it.
+    if let Some(backup) = backup_bad_config_at(&path) {
+        tracing::warn!("[settings] unparseable config backed up to {}", backup.display());
+    }
 
     // Recovery attempt: parse as a generic table, replace the cleanup section
     // with default, and try again. This catches the common case where an old
@@ -1284,6 +1330,35 @@ mod tests {
 
         let contents = std::fs::read_to_string(&path).expect("read");
         assert_eq!(contents, "second", "file must be overwritten");
+    }
+
+    #[test]
+    fn bad_config_is_backed_up_and_not_persisted() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "hotkey = [[[ not toml").unwrap();
+        let backup = backup_bad_config_at(&path).expect("backup");
+        assert_eq!(std::fs::read_to_string(backup).unwrap(), "hotkey = [[[ not toml");
+        let bad = LoadConfigResult {
+            config: Config::default(),
+            parse_error: Some("x".into()),
+        };
+        assert!(!should_persist_after_load(&bad));
+        let ok = LoadConfigResult { config: Config::default(), parse_error: None };
+        assert!(should_persist_after_load(&ok));
+    }
+
+    #[test]
+    fn write_private_file_is_atomic_and_leaves_no_temp() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("cfg.toml");
+        write_private_file(&path, b"one").expect("write");
+        write_private_file(&path, b"two").expect("rewrite");
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["cfg.toml".to_string()], "no temp files left behind");
     }
 
     #[test]

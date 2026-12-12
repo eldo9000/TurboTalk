@@ -1,44 +1,18 @@
 // macOS clipboard module.
 //
-// Paste() is called from a background thread (hotkey.rs:ptt_up spawns one).
-// NSPasteboard is documented as main-thread-only, but arboard calls it
-// directly from whichever thread the caller is on.  On macOS 26 this
-// throws an uncaught NSInternalInconsistencyException → SIGTRAP.
+// NSPasteboard is main-thread-only in practice (calling it from a background
+// thread has thrown NSInternalInconsistencyException -> SIGTRAP on macOS 26),
+// so the primary path is the `native` submodule, which `paste::paste` runs on
+// the main thread via `dispatch_native`: full-format snapshot, a transient
+// write, and a restore guarded by NSPasteboard `changeCount`.
 //
-// We avoid NSPasteboard entirely by using /usr/bin/pbcopy and
-// /usr/bin/pbpaste subprocesses, which are safe from any thread.
-// Subprocess overhead (~2 ms) is negligible in the dictation cycle.
-//
-// The native NSPasteboard code in `native` submodule is kept for the
-// hypothetical future where we run the entire paste flow on the main
-// thread and want full format snapshot/restore.
+// The only thing kept at the top level is `write_text`, a pbcopy-subprocess
+// write (safe from any thread) used when the native write fails. There is no
+// snapshot/restore on that path; the transcript is simply left on the clipboard.
 
 use anyhow::Result;
-use std::process::{Command, Stdio};
 use std::io::Write;
-
-/// Snapshot of the clipboard contents at paste time.
-/// On background threads (the common case), this only captures plain text.
-pub struct PasteboardSnapshot {
-    prior_text: Option<String>,
-}
-
-impl PasteboardSnapshot {
-    pub fn empty() -> Self {
-        Self { prior_text: None }
-    }
-}
-
-/// Read the current clipboard text via pbpaste.
-fn read_clipboard() -> Option<String> {
-    let output = Command::new("/usr/bin/pbpaste").output().ok()?;
-    if output.status.success() {
-        let text = String::from_utf8_lossy(&output.stdout).to_string();
-        if text.is_empty() { None } else { Some(text) }
-    } else {
-        None
-    }
-}
+use std::process::{Command, Stdio};
 
 /// Write text to the clipboard via pbcopy.
 fn write_clipboard(text: &str) -> Result<()> {
@@ -61,32 +35,16 @@ fn write_clipboard(text: &str) -> Result<()> {
     Ok(())
 }
 
-/// Save the current pasteboard contents.
-pub fn snapshot() -> Result<PasteboardSnapshot> {
-    let prior = read_clipboard();
-    Ok(PasteboardSnapshot { prior_text: prior })
-}
-
-/// Clear the pasteboard and write plain text.
+/// Clear the pasteboard and write plain text (pbcopy fallback path).
 pub fn write_text(text: &str) -> Result<()> {
     write_clipboard(text)
-}
-
-/// Restore the prior clipboard contents.
-pub fn restore_if_untouched(snapshot: &PasteboardSnapshot) -> Result<bool> {
-    if let Some(prior) = &snapshot.prior_text {
-        write_clipboard(prior)?;
-        Ok(true)
-    } else {
-        Ok(false)
-    }
 }
 
 /// Native NSPasteboard implementation for main-thread use only.
 /// Provides full format snapshot/restore with changeCount guard.
 #[cfg(target_os = "macos")]
 pub mod native {
-    use super::*;
+    use anyhow::Result;
     use objc2::msg_send;
     use objc2::runtime::AnyObject;
     use std::ffi::CString;
@@ -98,12 +56,6 @@ pub mod native {
         pub items: Vec<PasteboardItem>,
     }
 
-    impl PasteboardSnapshot {
-        pub fn empty() -> Self {
-            Self { change_count: -1, items: Vec::new() }
-        }
-    }
-
     #[derive(Clone)]
     pub struct PasteboardItem {
         pub types: Vec<String>,
@@ -111,7 +63,8 @@ pub mod native {
     }
 
     fn ns_string(s: &str) -> *mut AnyObject {
-        let c_str = CString::new(s).expect("ns_string: null byte in string");
+        // Interior NULs cannot be represented in a C string; drop them rather than panic.
+        let c_str = CString::new(s.replace('\0', "")).unwrap_or_default();
         unsafe { msg_send![objc2::class!(NSString), stringWithUTF8String: c_str.as_ptr()] }
     }
 
@@ -170,15 +123,29 @@ pub mod native {
         }
     }
 
+    /// Replace the pasteboard with `text`, marked transient + concealed so
+    /// clipboard managers (nspasteboard.org convention) skip the transcript.
     pub fn write_text(text: &str) -> Result<()> {
         unsafe {
             let pb: *mut AnyObject = msg_send![objc2::class!(NSPasteboard), generalPasteboard];
             if pb.is_null() { anyhow::bail!("NSPasteboard returned null"); }
             let () = msg_send![pb, clearContents];
+            let item: *mut AnyObject = msg_send![objc2::class!(NSPasteboardItem), alloc];
+            let item: *mut AnyObject = msg_send![item, init];
+            let () = msg_send![item, autorelease];
             let ns_text = ns_string(text);
             let ns_type = ns_string("public.utf8-plain-text");
-            let ok: i8 = msg_send![pb, setString: ns_text, forType: ns_type];
+            let ok: i8 = msg_send![item, setString: ns_text, forType: ns_type];
             if ok == 0 { anyhow::bail!("setString:forType: returned NO"); }
+            for marker in ["org.nspasteboard.TransientType", "org.nspasteboard.ConcealedType"] {
+                let t = ns_string(marker);
+                let d = nsdata_from_bytes(b"");
+                let _: i8 = msg_send![item, setData: d, forType: t];
+            }
+            let arr: *mut AnyObject = msg_send![objc2::class!(NSMutableArray), array];
+            let () = msg_send![arr, addObject: item];
+            let ok: i8 = msg_send![pb, writeObjects: arr];
+            if ok == 0 { anyhow::bail!("writeObjects: returned NO"); }
             Ok(())
         }
     }

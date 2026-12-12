@@ -30,7 +30,7 @@ static ONBOARDING_ACTIVE: AtomicBool = AtomicBool::new(true);
 
 /// Persistent marker file path. When missing, the app forces the onboarding
 /// screen even if TCC permissions carried over from a previous install.
-/// Written by `set_setup_complete` on first successful onboarding.
+/// Written by `clear_force_onboarding` on first successful onboarding.
 fn onboarding_flag_path() -> PathBuf {
     crate::settings::data_dir().join("onboarding_complete")
 }
@@ -511,22 +511,12 @@ pub fn reset_onboarding() {
     let _ = std::fs::remove_file(im_prompted_flag_path());
 }
 
-/// Called by the frontend when onboarding completes, to clear the force flag
-/// and enable the hotkey for dictation.
+/// Called by the frontend when onboarding completes / all setup gates are green:
+/// clears the force flag and the onboarding-active state so the hotkey can arm,
+/// and persists the onboarding-complete marker.
 #[tauri::command]
 #[specta::specta]
 pub fn clear_force_onboarding() {
-    FORCE_ONBOARDING.store(false, Ordering::SeqCst);
-    clear_onboarding_active();
-    mark_onboarding_complete();
-}
-
-/// Called by the frontend when all setup gates are green (or onboarding
-/// completes). Clears both the debug force flag and the onboarding-active
-/// state so the hotkey can arm.
-#[tauri::command]
-#[specta::specta]
-pub fn set_setup_complete() {
     FORCE_ONBOARDING.store(false, Ordering::SeqCst);
     clear_onboarding_active();
     mark_onboarding_complete();
@@ -591,7 +581,9 @@ pub fn restart_app(app: tauri::AppHandle) {
                     exe.display()
                 );
                 let _ = std::process::Command::new(&exe).spawn();
-                std::process::exit(0);
+                // Normal exit path so RunEvent::Exit cleanup (whisper-server
+                // shutdown etc.) runs; `process::exit` would skip it.
+                app.exit(0);
             }
             Err(e) => {
                 tracing::error!("[permissions] restart_app: failed to get current exe: {e}");

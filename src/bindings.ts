@@ -8,6 +8,9 @@ import { invoke as __TAURI_INVOKE } from "@tauri-apps/api/core";
 
 /** Commands */
 export const commands = {
+	getTheme: () => typedError<string, string>(__TAURI_INVOKE("get_theme")),
+	getAccent: () => typedError<string, string>(__TAURI_INVOKE("get_accent")),
+	logOverlayEvent: (event: string, detail: OverlayDetail) => __TAURI_INVOKE<void>("log_overlay_event", { event, detail }),
 	getConfig: () => __TAURI_INVOKE<Config>("get_config"),
 	saveConfig: (cfg: Config) => typedError<null, string>(__TAURI_INVOKE("save_config", { cfg })),
 	prewarmModel: () => typedError<null, string>(__TAURI_INVOKE("prewarm_model")),
@@ -93,60 +96,13 @@ export const commands = {
 	 *  Uses the `open` crate for non-shell URL opening on all platforms.
 	 */
 	openReleasesPage: () => typedError<null, string>(__TAURI_INVOKE("open_releases_page")),
-	/**
-	 *  Check whether `model_name` is present in the configured Ollama instance's
-	 *  pulled-model list. Returns `Ok(false)` for all network / URL failures.
-	 *  Only returns `Err` for panics or framework-level issues.
-	 */
-	checkOllamaModel: (modelName: string) => typedError<boolean, string>(__TAURI_INVOKE("check_ollama_model", { modelName })),
-	/**
-	 *  Scan `~/.ollama/models/blobs/` for any `*-partial*` files, which are left
-	 *  behind when an `ollama pull` is interrupted mid-download. Returns `true` if
-	 *  any partial blobs are found — the model manifest may exist but the model
-	 *  is unusable until the blobs are complete.
-	 */
-	checkOllamaPartialBlobs: () => __TAURI_INVOKE<boolean>("check_ollama_partial_blobs"),
-	/**
-	 *  Open a validated `https://*.ollama.com` URL in the user's default browser.
-	 * 
-	 *  Validation:
-	 *    - Must parse as a valid URL.
-	 *    - Must use `https`.
-	 *    - Host must be `ollama.com` or a subdomain (`*.ollama.com`).
-	 * 
-	 *  The allowlist is intentionally narrow — the only call site this task enables
-	 *  is the "Install Ollama" button. Any other URL fails loudly.
-	 */
-	openUrl: (url: string) => typedError<null, string>(__TAURI_INVOKE("open_url", { url })),
-	/**
-	 *  Ping the configured Ollama instance by hitting GET {ollama_url}/api/version.
-	 *  Returns `Ok(Reachable { reachable: false, version: None })` for all expected
-	 *  failure modes — only panics or Tauri framework issues produce `Err`.
-	 */
-	pingOllama: () => typedError<Reachable, string>(__TAURI_INVOKE("ping_ollama")),
-	/**
-	 *  Legacy — no-op. The old Ollama classifier has been removed; TextFormatter
-	 *  mode does not use Ollama for cleanup.
-	 */
-	prewarmOllama: () => __TAURI_INVOKE<void>("prewarm_ollama"),
-	/**
-	 *  Download a model into the user's local Ollama instance by streaming
-	 *  `POST {ollama_url}/api/pull`. Emits incremental `ollama-pull-progress`
-	 *  events to the frontend as each NDJSON line arrives. Returns `Ok(())` when
-	 *  Ollama reports `"success"` and `Err(message)` on any unrecoverable failure.
-	 * 
-	 *  **No read timeout** — model pulls are multi-GB and can take several minutes
-	 *  on a slow connection. The connect timeout is 5 seconds (loopback should
-	 *  connect near-instantly). Cancellation is out of scope for this task.
-	 */
-	pullOllamaModel: (modelName: string) => typedError<null, string>(__TAURI_INVOKE("pull_ollama_model", { modelName })),
 	runDiagnostics: () => __TAURI_INVOKE<DiagnosticsResult>("run_diagnostics"),
 	logClientEvent: (event: string, detail: string | null) => typedError<null, string>(__TAURI_INVOKE("log_client_event", { event, detail })),
 	exportDiagnosticReport: (note: string | null) => typedError<ExportDiagnosticResult, string>(__TAURI_INVOKE("export_diagnostic_report", { note })),
 	/**
 	 *  Bundle the diagnostic report (with the tester's note) and upload it to the
-	 *  configured webhook. Always writes a local copy first so nothing is lost when
-	 *  the network or webhook is unavailable.
+	 *  configured Telegram chat (dev feature only). Always writes a local copy first
+	 *  so nothing is lost when the network is unavailable.
 	 * 
 	 *  Upload is gated behind the `dev-telegram-bugreport` Cargo feature — public
 	 *  release builds never embed Telegram credentials.
@@ -215,16 +171,11 @@ export const commands = {
 	 */
 	resetOnboarding: () => __TAURI_INVOKE<void>("reset_onboarding"),
 	/**
-	 *  Called by the frontend when onboarding completes, to clear the force flag
-	 *  and enable the hotkey for dictation.
+	 *  Called by the frontend when onboarding completes / all setup gates are green:
+	 *  clears the force flag and the onboarding-active state so the hotkey can arm,
+	 *  and persists the onboarding-complete marker.
 	 */
 	clearForceOnboarding: () => __TAURI_INVOKE<void>("clear_force_onboarding"),
-	/**
-	 *  Called by the frontend when all setup gates are green (or onboarding
-	 *  completes). Clears both the debug force flag and the onboarding-active
-	 *  state so the hotkey can arm.
-	 */
-	setSetupComplete: () => __TAURI_INVOKE<void>("set_setup_complete"),
 	/**
 	 *  Reset the TCC permission entry for Turbo Talk so the onboarding wizard
 	 *  can clear stale entries left by a previous install. After this call the
@@ -270,7 +221,7 @@ export type BugReportResult = {
 
 export type CleanupConfig = {
 	mode: CleanupMode,
-	// Ollama URL for IPC commands (ping, check, pull models).
+	// Legacy (Ollama support was removed); kept so existing config files and the frontend round-trip.
 	ollama_url: string,
 	classifier_model: string,
 	/**
@@ -366,6 +317,11 @@ export type Config = {
 	pause_media_on_dictate?: boolean,
 	// Restore the clipboard contents that existed before auto-paste. Defaults on.
 	restore_clipboard?: boolean,
+	/**
+	 *  Write every dictation transcript, in plaintext, to the local
+	 *  `transcripts.*.log` debug files. Opt-in; defaults off.
+	 */
+	log_transcripts?: boolean,
 };
 
 /**
@@ -398,13 +354,8 @@ export type DiagnosticsResult = {
 	 *  description if it could not be resolved.
 	 */
 	sidecar_path: string,
-	// Cleanup mode from Settings: "off", "regex", or "text_formatter".
+	// Cleanup mode from Settings: "off" or "text_formatter".
 	cleanup_mode: string,
-	/**
-	 *  Ollama reachability (legacy — Ollama is no longer used by the
-	 *  TextFormatter mode). Kept for diagnostics on existing Ollama config.
-	 */
-	ollama_status: string,
 	// "supported" on macOS; "unsupported" on other platforms.
 	paste_capability: string,
 	/**
@@ -429,8 +380,8 @@ export type DiagnosticsResult = {
 	 */
 	whisper_server_running: string,
 	/**
-	 *  Paste injection method: "CGEventPost Cmd+V", "enigo Ctrl+V",
-	 *  "unsupported (wayland)".
+	 *  Paste injection method (macOS: AX injection then clipboard + Cmd+V; "enigo Ctrl+V";
+	 *  "unsupported (wayland)").
 	 */
 	paste_method: string,
 };
@@ -501,17 +452,28 @@ export type ModelDescriptor = {
 	recommended: boolean,
 };
 
-export type PermissionStatus = "granted" | "denied" | "not_determined" | "unsupported";
-
 /**
- *  Returned by `ping_ollama`. `reachable: false` covers all expected failure
- *  modes (URL invalid, connection refused, timeout, non-2xx) so the frontend
- *  can render a "not detected" state without bouncing through typedError.
+ *  Debug: simulate a hallucination-rejection event so the user can test the
+ *  error UX in the overlay without waiting for a real false-positive. Emits
+ *  the exact same `transcription-rejected` event as the hotkey pipeline.
+ *  Log a structured overlay lifecycle event to the tracing system.
+ *  Called by the overlay frontend on every mode transition, event
+ *  arrival, timer operation, and guard decision so we can reconstruct
+ *  what caused the overlay to disappear.
+ * 
+ *  `event` is a short snake_case name (e.g. "mode_transition",
+ *  "event_arrived", "guard_rejected").  `detail` is a JSON object with
+ *  the relevant fields (mode, job_id, trigger, from, to, etc.).
+ * 
+ *  This is fire-and-forget with no error return — logging should never
+ *  block or perturb the UI.
+ *  Free-form JSON object from the overlay. The TS-facing type is declared as a
+ *  string map only because specta's `serde_json` feature is not enabled; the
+ *  overlay calls this via raw `invoke`, not the generated bindings.
  */
-export type Reachable = {
-	reachable: boolean,
-	version: string | null,
-};
+export type OverlayDetail = { [key in string]: string };
+
+export type PermissionStatus = "granted" | "denied" | "not_determined" | "unsupported";
 
 export type Readiness = {
 	accessibility: PermissionStatus,
