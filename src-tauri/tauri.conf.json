@@ -21,7 +21,7 @@
         "minHeight": 420,
         "maxHeight": 4000,
         "decorations": true,
-        "titleBarStyle": "Transparent",
+        "titleBarStyle": "Overlay",
         "hiddenTitle": true,
         "resizable": true,
         "maximizable": false,

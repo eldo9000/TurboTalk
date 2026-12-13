@@ -147,19 +147,12 @@ fn strip_non_speech_annotations(text: &str) -> String {
     result.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Collapse sequences of 3+ identical single-alphabetic characters that
-/// are not valid standalone English words. Whisper often decodes stuttering
-/// as repeated single letters ("f f f f f fix") — this collapses them so
-/// the intended word (usually the following token) surfaces.
-///
-/// Valid single-letter words "a" and "I" are preserved; all other repeated
-/// single-character tokens are removed entirely.
 /// Collapse sequences of 3+ consecutive identical words to a single instance.
 /// Catches Parakeet/Whisper stutter loops like "in in in in in in in" → "in"
 /// and "now, now, now, now, now" → "now, now". Words are compared by stripping
 /// trailing punctuation so "now," and "now." match "now".
 /// Single-letter words are handled separately by `collapse_repeated_single_chars`.
-fn collapse_repeated_words(text: &str) -> String {
+pub(crate) fn collapse_repeated_words(text: &str) -> String {
     let words: Vec<&str> = text.split_whitespace().collect();
     let mut result: Vec<&str> = Vec::with_capacity(words.len());
     let mut i = 0;
@@ -194,50 +187,46 @@ fn collapse_repeated_words(text: &str) -> String {
     result.join(" ")
 }
 
-fn collapse_repeated_single_chars(text: &str) -> String {
+/// Collapse stutter runs of 3+ identical single letters, punctuation ignored
+/// ("a, a, a" counts). "a" and "I" are real words, so one copy is kept; any
+/// other letter ("f f f fix") is noise and the whole run is dropped.
+pub(crate) fn collapse_repeated_single_chars(text: &str) -> String {
+    fn letter(word: &str) -> Option<char> {
+        let mut chars = word.trim_matches(|c: char| !c.is_alphanumeric()).chars();
+        match (chars.next(), chars.next()) {
+            (Some(c), None) if c.is_ascii_alphabetic() => Some(c.to_ascii_lowercase()),
+            _ => None,
+        }
+    }
     let words: Vec<&str> = text.split_whitespace().collect();
     let mut result: Vec<&str> = Vec::with_capacity(words.len());
     let mut i = 0;
     while i < words.len() {
-        let word = words[i];
-        // Only consider single alphabetic characters.
-        if word.len() == 1 && word.chars().all(|c| c.is_ascii_alphabetic()) {
-            let lower = word.to_ascii_lowercase();
-            // Preserve valid English single-letter words.
-            if lower == "a" || lower == "i" {
-                result.push(word);
-                i += 1;
-                continue;
-            }
-            // Count consecutive identical single-char tokens (case-insensitive).
-            let mut repeat_count = 1;
-            let mut j = i + 1;
-            while j < words.len() {
-                if words[j].len() == 1
-                    && words[j].chars().all(|c| c.is_ascii_alphabetic())
-                    && words[j].eq_ignore_ascii_case(word)
-                {
-                    repeat_count += 1;
-                    j += 1;
-                } else {
-                    break;
-                }
-            }
-            if repeat_count >= 3 {
-                // Stutter artifact — skip the entire run.
-                i = j;
-                continue;
-            }
+        let current = letter(words[i]);
+        let mut j = i + 1;
+        while current.is_some() && j < words.len() && letter(words[j]) == current {
+            j += 1;
         }
-        result.push(word);
-        i += 1;
+        if j - i >= 3 {
+            if matches!(current, Some('a' | 'i')) {
+                result.push(words[i]);
+            }
+            i = j;
+        } else {
+            result.push(words[i]);
+            i += 1;
+        }
     }
     result.join(" ")
 }
 
+/// Both stutter filters, in order.
+pub(crate) fn collapse_stutters(text: &str) -> String {
+    collapse_repeated_single_chars(&collapse_repeated_words(text))
+}
+
 fn handle_raw(text: &str) -> String {
-    let s = collapse_repeated_words(text);
-    collapse_repeated_single_chars(&s)
+    collapse_stutters(text)
 }
 
 // ── Anti-vocabulary ───────────────────────────────────────────────────────────
@@ -400,26 +389,38 @@ mod tests {
 
     #[test]
     fn valid_single_word_a_preserved() {
-        // "a" is a valid English word and must not be collapsed.
+        // "a" is a real word: a stutter run keeps exactly one.
         let input = "this is a a a test sentence";
         assert_eq!(
             collapse_repeated_single_chars(input),
-            "this is a a a test sentence"
+            "this is a test sentence"
         );
     }
 
     #[test]
-    fn valid_single_word_i_preserved() {
-        // "I" is a valid English word and must not be collapsed.
+    fn single_word_i_stutter_keeps_one() {
         let input = "I I I think so";
-        assert_eq!(collapse_repeated_single_chars(input), "I I I think so");
+        assert_eq!(collapse_repeated_single_chars(input), "I think so");
     }
 
     #[test]
-    fn valid_single_word_i_lowercase_preserved() {
-        // Lowercase "i" is also common in informal transcription.
+    fn single_word_i_lowercase_stutter_keeps_one() {
         let input = "i i i don't know";
-        assert_eq!(collapse_repeated_single_chars(input), "i i i don't know");
+        assert_eq!(collapse_repeated_single_chars(input), "i don't know");
+    }
+
+    #[test]
+    fn long_a_run_from_history_collapses() {
+        assert_eq!(
+            collapse_stutters("which is a a a a a a a a a a a cloud of probes"),
+            "which is a cloud of probes"
+        );
+        assert_eq!(collapse_stutters("is a, a, a, a, cloud"), "is a, cloud");
+    }
+
+    #[test]
+    fn two_repeated_letters_are_left_alone() {
+        assert_eq!(collapse_stutters("plan a a day"), "plan a a day");
     }
 
     #[test]

@@ -83,10 +83,6 @@ pub struct Config {
     /// Restore the clipboard contents that existed before auto-paste. Defaults on.
     #[serde(default = "default_true")]
     pub restore_clipboard: bool,
-    /// Experimental: send Cmd+V via CGEventPost instead of osascript (falls
-    /// back to osascript on error). macOS only. Defaults off.
-    #[serde(default)]
-    pub native_paste_keystroke: bool,
     /// Experimental: paste each complete sentence while still speaking instead
     /// of one block at the end. Disables Parakeet's end-of-dictation
     /// re-transcription. Defaults off.
@@ -402,7 +398,6 @@ impl Default for Config {
             show_splash: true,
             pause_media_on_dictate: true,
             restore_clipboard: true,
-            native_paste_keystroke: false,
             live_paste: false,
             log_transcripts: false,
         }
@@ -945,13 +940,6 @@ mod tests {
         assert!(!Config::default().live_paste);
         let cfg: Config = toml::from_str("").unwrap();
         assert!(!cfg.live_paste);
-    }
-
-    #[test]
-    fn native_paste_keystroke_defaults_off() {
-        assert!(!Config::default().native_paste_keystroke);
-        let cfg: Config = toml::from_str("").unwrap();
-        assert!(!cfg.native_paste_keystroke);
     }
 
     #[test]

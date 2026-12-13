@@ -2,12 +2,16 @@
   let { activeTab, recording, transcribing, onTabSwitch } = $props();
 </script>
 
-<div data-tauri-drag-region class="relative h-10 shrink-0 flex items-end select-none bg-white dark:bg-[color-mix(in_srgb,#000_18%,var(--surface-raised))]">
+<div class="shrink-0 select-none bg-white dark:bg-[color-mix(in_srgb,#000_18%,var(--surface-raised))]">
 
-  <!-- Traffic-light spacer (left) -->
-  <div class="w-[76px] shrink-0 h-full" data-tauri-drag-region></div>
+<!-- Title row: the macOS traffic lights sit over its left edge (titleBarStyle "Overlay") -->
+<div data-tauri-drag-region class="h-7 flex items-center justify-center">
+  <span class="pointer-events-none text-[13px] font-semibold text-[var(--text-secondary)] opacity-25">Turbo Talk</span>
+</div>
 
-  <!-- Drag fill (right) -->
+<div data-tauri-drag-region class="relative h-10 flex items-end">
+
+  <!-- Drag fill -->
   <div class="flex-1 h-full" data-tauri-drag-region></div>
 
   <!-- Recording status dot (right side, doesn't affect centering) -->
@@ -37,5 +41,7 @@
       </button>
     {/each}
   </div>
+
+</div>
 
 </div>

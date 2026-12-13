@@ -418,7 +418,9 @@ impl LiveHost for RealHost {
         crate::paste::frontmost_app_on_main(&self.app)
     }
     fn is_garbage(&mut self, text: &str) -> bool {
-        crate::transcribe::detect_garbage(text).is_some()
+        // Judge the text as it would be pasted: a stutter run is fixed by
+        // cleanup and should not end live pasting.
+        crate::transcribe::detect_garbage(&crate::cleanup::collapse_stutters(text)).is_some()
     }
     fn clean(&mut self, text: &str) -> String {
         crate::cleanup::process(text)

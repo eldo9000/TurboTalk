@@ -123,7 +123,7 @@ pub fn paste(text: &str, app: &tauri::AppHandle) -> anyhow::Result<bool> {
         }
     }
 
-    send_cmd_v(app);
+    synthetic_keys::post_cmd_v();
 
     if ax_trusted && crate::settings::load().restore_clipboard {
         // Cmd+V is delivered asynchronously and slow apps (Electron, Xcode) can
@@ -165,7 +165,7 @@ pub fn paste(text: &str, app: &tauri::AppHandle) -> anyhow::Result<bool> {
 // Live paste runs while the user may still be physically holding the hotkey
 // modifier, so it only uses methods that are immune to held modifiers: AX
 // attribute injection, or a native CGEventPost Cmd+V with the Command flag
-// set explicitly (regardless of `native_paste_keystroke`). It NEVER falls
+// set explicitly. It NEVER falls
 // back to osascript; on failure the caller stops live pasting and the
 // end-of-dictation path pastes the rest.
 
@@ -258,24 +258,6 @@ pub fn live_restore(_app: &tauri::AppHandle, _clip: &mut LiveClipboard) {}
 #[cfg(not(target_os = "macos"))]
 pub fn frontmost_app_on_main(_app: &tauri::AppHandle) -> Option<String> {
     None
-}
-
-/// Send Cmd+V: native CGEventPost when `native_paste_keystroke` is on (falling
-/// back to osascript on any error), osascript otherwise.
-#[cfg(target_os = "macos")]
-fn send_cmd_v(app: &tauri::AppHandle) {
-    if synthetic_keys::should_try_native(crate::settings::load().native_paste_keystroke) {
-        // TIS keyboard-layout APIs must run on the main thread.
-        let result = dispatch_native(app, synthetic_keys::resolve_v_keycode)
-            .and_then(synthetic_keys::post_cmd_v_native);
-        match result {
-            Ok(()) => return,
-            Err(e) => {
-                tracing::warn!("[paste] native Cmd+V failed, falling back to osascript: {e}")
-            }
-        }
-    }
-    synthetic_keys::post_cmd_v();
 }
 
 #[cfg(target_os = "macos")]

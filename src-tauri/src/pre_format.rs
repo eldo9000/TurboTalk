@@ -7,6 +7,8 @@
 //!
 //! All functions are pure — no IO, no state, no network.
 
+use crate::cleanup::collapse_stutters;
+
 // ── Options ──────────────────────────────────────────────────────────────────
 
 /// Toggles for each formatting stage. All default to true.
@@ -464,8 +466,7 @@ fn baseline_cleanup(text: &str, opts: &FormatOptions) -> String {
     } else {
         s
     };
-    let s = collapse_repeated_words(&s);
-    let s = collapse_repeated_single_chars(&s);
+    let s = collapse_stutters(&s);
     if opts.capitalize {
         capitalize_first(&s)
     } else {
@@ -494,77 +495,6 @@ fn strip_filler_words(text: &str) -> String {
     filtered.join(" ")
 }
 
-fn collapse_repeated_words(text: &str) -> String {
-    let words: Vec<&str> = text.split_whitespace().collect();
-    let mut result: Vec<&str> = Vec::with_capacity(words.len());
-    let mut i = 0;
-    while i < words.len() {
-        let word = words[i];
-        if word.len() == 1 && word.chars().all(|c| c.is_ascii_alphabetic()) {
-            result.push(word);
-            i += 1;
-            continue;
-        }
-        let stem = word.trim_end_matches(|c: char| !c.is_alphanumeric());
-        let mut repeat_count = 1;
-        let mut j = i + 1;
-        while j < words.len() {
-            let next_stem = words[j].trim_end_matches(|c: char| !c.is_alphanumeric());
-            if next_stem.eq_ignore_ascii_case(stem) {
-                repeat_count += 1;
-                j += 1;
-            } else {
-                break;
-            }
-        }
-        if repeat_count >= 3 {
-            result.push(word);
-            i = j;
-        } else {
-            result.push(word);
-            i += 1;
-        }
-    }
-    result.join(" ")
-}
-
-fn collapse_repeated_single_chars(text: &str) -> String {
-    let words: Vec<&str> = text.split_whitespace().collect();
-    let mut result: Vec<&str> = Vec::with_capacity(words.len());
-    let mut i = 0;
-    while i < words.len() {
-        let word = words[i];
-        if word.len() == 1 && word.chars().all(|c| c.is_ascii_alphabetic()) {
-            let lower = word.to_ascii_lowercase();
-            if lower == "a" || lower == "i" {
-                result.push(word);
-                i += 1;
-                continue;
-            }
-            let mut repeat_count = 1;
-            let mut j = i + 1;
-            while j < words.len() {
-                if words[j].len() == 1
-                    && words[j].chars().all(|c| c.is_ascii_alphabetic())
-                    && words[j].eq_ignore_ascii_case(word)
-                {
-                    repeat_count += 1;
-                    j += 1;
-                } else {
-                    break;
-                }
-            }
-            if repeat_count >= 3 {
-                i = j;
-                continue;
-            }
-        }
-        result.push(word);
-        i += 1;
-    }
-    result.join(" ")
-}
-
 fn capitalize_first(s: &str) -> String {
     let mut chars = s.chars();
     match chars.next() {
@@ -578,6 +508,7 @@ fn capitalize_first(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cleanup::{collapse_repeated_single_chars, collapse_repeated_words};
 
     // ── Spoken punctuation ──────────────────────────────────────────────────
 

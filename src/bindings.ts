@@ -318,11 +318,6 @@ export type Config = {
 	// Restore the clipboard contents that existed before auto-paste. Defaults on.
 	restore_clipboard?: boolean,
 	/**
-	 *  Experimental: send Cmd+V via CGEventPost instead of osascript (falls
-	 *  back to osascript on error). macOS only. Defaults off.
-	 */
-	native_paste_keystroke?: boolean,
-	/**
 	 *  Experimental: paste each complete sentence while still speaking instead
 	 *  of one block at the end. Disables Parakeet's end-of-dictation
 	 *  re-transcription. Defaults off.

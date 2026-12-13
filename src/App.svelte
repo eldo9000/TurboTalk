@@ -380,7 +380,6 @@
   let cfgBackendVariant    = $state('');
   let cfgPauseMediaOnDictate = $state(true);
   let cfgRestoreClipboard = $state(true);
-  let cfgNativePasteKeystroke = $state(false);
   let cfgLivePaste = $state(false);
   let cfgLogTranscripts = $state(false);
   let readinessModelPresent = $state(false);
@@ -542,7 +541,6 @@
       backend_variant: cfgBackendVariant,
       pause_media_on_dictate: cfgPauseMediaOnDictate,
       restore_clipboard: cfgRestoreClipboard,
-      native_paste_keystroke: cfgNativePasteKeystroke,
       live_paste: cfgLivePaste,
       log_transcripts: cfgLogTranscripts,
       show_splash: cfgShowSplash,
@@ -672,7 +670,6 @@
     cfgBackendVariant    = cfg.backend_variant                   ?? '';
     cfgPauseMediaOnDictate = cfg.pause_media_on_dictate          ?? true;
     cfgRestoreClipboard = cfg.restore_clipboard                  ?? true;
-    cfgNativePasteKeystroke = cfg.native_paste_keystroke         ?? false;
     cfgLivePaste = cfg.live_paste                                ?? false;
     cfgLogTranscripts = cfg.log_transcripts                      ?? false;
     cfgShowSplash        = cfg.show_splash                     ?? true;
@@ -759,7 +756,7 @@
       (a, c) => a + c.offsetHeight, 0,
     );
     if (!contentH) return;
-    const totalCss = 40 + contentH + 2 + 28; // titlebar + content + gap + bottombar
+    const totalCss = 28 + 40 + contentH + 2 + 28; // title row + tabs + content + gap + bottombar
     const maxH = Math.round(totalCss * ZOOM_LEVELS[zoomIdx] / 100);
     const win = getCurrentWindow();
     win.setMaxSize(new LogicalSize(550, maxH));
@@ -1017,7 +1014,6 @@
       cfgBackendVariant    = initialCfg.backend_variant                   ?? '';
       cfgPauseMediaOnDictate = initialCfg.pause_media_on_dictate          ?? true;
       cfgRestoreClipboard = initialCfg.restore_clipboard                  ?? true;
-      cfgNativePasteKeystroke = initialCfg.native_paste_keystroke         ?? false;
       cfgLivePaste = initialCfg.live_paste                                ?? false;
       cfgLogTranscripts = initialCfg.log_transcripts                      ?? false;
       cfgShowSplash        = initialCfg.show_splash                     ?? true;
@@ -1201,7 +1197,6 @@
         bind:cfgSoundVolume
         bind:cfgPauseMediaOnDictate
         bind:cfgRestoreClipboard
-        bind:cfgNativePasteKeystroke
         bind:cfgLivePaste
         bind:cfgLogTranscripts
         {ZOOM_LEVELS}

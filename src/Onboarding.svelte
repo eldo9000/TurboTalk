@@ -325,6 +325,8 @@
 </script>
 
 <div class="fixed inset-0 z-[100] bg-[var(--surface)] text-[var(--text-primary)] flex flex-col overflow-y-auto">
+  <!-- Clear of the overlaid traffic lights, and keeps the window draggable -->
+  <div data-tauri-drag-region class="h-7 shrink-0"></div>
   <div class="max-w-[420px] w-full mx-auto px-6 py-6 pb-6 flex flex-col gap-3.5">
 
     <div class="flex flex-col gap-1.5">

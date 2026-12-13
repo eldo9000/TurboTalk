@@ -1,11 +1,11 @@
 // Cmd+V synthesis for the clipboard-paste tier.
 //
 // Two paths:
-//   * `post_cmd_v_native` — CGEventPost (core-graphics crate). Opt-in via
-//     `Config::native_paste_keystroke` (default off, experimental). Every
-//     failure returns Err so the caller can fall back.
-//   * `post_cmd_v` — `osascript` System Events `keystroke "v"`. The default,
-//     and the fallback when the native path errors.
+//   * `post_cmd_v` — `osascript` System Events `keystroke "v"`. Used by the
+//     normal end-of-dictation paste.
+//   * `post_cmd_v_native` — CGEventPost (core-graphics crate). Used only by
+//     live paste, which types while the hotkey modifier may still be held and
+//     needs the Command flag set explicitly.
 //
 // History: a CGEvent version crashed with EXC_BREAKPOINT on macOS 26 from
 // ad-hoc signed builds (commits a1cd35e, ca39ccd) and was replaced by
@@ -15,8 +15,8 @@
 // calls assert main-queue execution on recent macOS (dispatch_assert_queue →
 // EXC_BREAKPOINT). The native path here therefore resolves the keycode on the
 // main thread (see `resolve_v_keycode`, called via dispatch_native in mod.rs)
-// and only creates/posts CGEvents (thread-safe) from the worker. Unconfirmed
-// until tested in the Developer ID signed build.
+// and only creates/posts CGEvents (thread-safe) from the worker. Live paste has
+// used it without a crash in the Developer ID signed build.
 //
 // Source/tap choice: `HIDSystemState` source + `HID` tap, i.e. events enter at
 // the lowest level, as if from hardware, so they pass through the window
@@ -37,11 +37,6 @@ use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 
 /// kVK_ANSI_V.
 const DEFAULT_V_KEYCODE: u16 = 9;
-
-/// Decide whether to attempt the native path. Pure so it can be unit-tested.
-pub fn should_try_native(native_enabled: bool) -> bool {
-    native_enabled
-}
 
 fn ax_trusted() -> bool {
     #[link(name = "ApplicationServices", kind = "framework")]
@@ -161,16 +156,5 @@ pub fn post_cmd_v() {
         Err(e) => {
             tracing::warn!("[synthetic_keys] osascript spawn failed: {e}");
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn native_gated_by_flag() {
-        assert!(!should_try_native(false));
-        assert!(should_try_native(true));
     }
 }
