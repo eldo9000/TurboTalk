@@ -62,10 +62,15 @@ pub fn frontmost_app() -> Option<String> {
     }
 }
 
-/// Non-macOS stub. Logs a one-line warning the first time it is called so
+#[cfg(windows)]
+pub fn frontmost_app() -> Option<String> {
+    super::win_focus::foreground_pid().map(|pid| format!("pid:{pid}"))
+}
+
+/// Linux stub. Logs a one-line warning the first time it is called so
 /// the operator sees an honest signal in the log, then always returns `None`.
 /// Callers already treat `None` as "unknown" and never block paste on it.
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 pub fn frontmost_app() -> Option<String> {
     use std::sync::atomic::{AtomicBool, Ordering};
     static WARNED: AtomicBool = AtomicBool::new(false);
@@ -75,7 +80,7 @@ pub fn frontmost_app() -> Option<String> {
     None
 }
 
-/// Windows + Linux/X11 paste implementation.
+/// Linux/X11 paste implementation.
 ///
 /// Writes `text` to the system clipboard via `arboard`, synthesizes a native
 /// `Ctrl+V` via `enigo`, then restores the prior clipboard contents. The
@@ -85,7 +90,7 @@ pub fn frontmost_app() -> Option<String> {
 /// Wayland is not supported in the beta — under `XDG_SESSION_TYPE=wayland`
 /// we return an error containing the literal substring `unsupported platform`
 /// (the test in this file and the UI banner both grep for that token).
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 pub fn paste(text: &str) -> anyhow::Result<bool> {
     use arboard::Clipboard;
     use enigo::{Direction, Enigo, Key, Keyboard, Settings};
@@ -141,7 +146,7 @@ mod tests {
     use super::*;
 
     /// `frontmost_app` must never panic and must always return a value of the
-    /// declared type. On non-macOS targets the result is always `None`; on
+    /// declared type. On Linux the result is always `None`; on
     /// macOS in CI it may be `None` (no graphical session) or `Some(name)`.
     /// Either is acceptable — we just verify the call doesn't blow up.
     #[test]

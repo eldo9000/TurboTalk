@@ -1,5 +1,15 @@
 # TurboTalk — Session Status
 
+## Windows parity and installer · 2026-12-19
+
+- Windows now uses keyboard and mouse hooks with ordered worker dispatch, process IDs for focus changes, Windows media sessions for pause/resume, and Unicode input for live text. Normal Ctrl+V requires a successful clipboard write. Restoration uses the post-write sequence under lock. With restoration enabled, rich content stays untouched and dictation uses Unicode input.
+- Whisper runs in a kill-on-close job. Removed startup termination by image name. The x64 NSIS package places runtime DLLs and the Whisper Silero model beside the executables. CI fetches the assets and uploads from build/. After fetching sidecars, ONNX Runtime and the VAD model, run npm run package:windows.
+- Proof on Windows x64 included 160 passing Cargo tests, one ignored synthetic VAD test, clean typecheck and command audit. The job ownership test used two same-name children. The clipboard test simulated ownership with real Win32 memory because the host denied private window station creation.
+- Upgraded 0.9.8 in place. The app opened Settings and recognized the selected English Parakeet model. Existing settings, onboarding and history survived. Both installed Whisper tools returned success on --help. A temporary test fed a synthesized 16 kHz WAV through the Rust backend with the installed Parakeet model and recovered both sentences exactly.
+- Remaining hands-on checks include physical hotkeys, microphone capture, cancellation, live and final paste into another app, competing clipboard changes, focus switching and media resume. Whisper VAD inference requires a Whisper model.
+
+Windows tooling (2026-12-19) — Registered codebase-memory-mcp v0.13.0 globally in Codex and indexed `C-Users-stsh-Github-TurboTalk`. CLI search found `State.is_busy` in `src-tauri/src/recorder.rs`.
+
 **Last updated:** 2026-12-12 (TASK-90 audit sweep on branch `audit-fixes`)
 **Current state:** Audit fixes A/C/D/E/F committed on `audit-fixes`; release bundle builds. Whisper self-contained build + Developer ID signing (TASK-90 B) and hands-on proof pending.
 

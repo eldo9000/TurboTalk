@@ -387,7 +387,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: windows-cargo-x86_64-pc-windows-msvc-${{ hashFiles('src-tauri/Cargo.lock') }}
+          key: windows-cargo-x86_64-pc-windows-msvc-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
             windows-cargo-x86_64-pc-windows-msvc-
 
@@ -411,8 +411,13 @@ jobs:
       - name: Fetch Whisper sidecars
         run: npm run fetch-sidecars
 
+      - name: Fetch Windows voice activity detection assets
+        run: |
+          npm run fetch-vad-model
+          node scripts/fetch-onnxruntime.mjs
+
       - name: Package
-        run: npm run package
+        run: npm run package:windows
 
       - name: Authenticode sign installer (conditional)
         # Signs the NSIS installer with an Authenticode certificate when
@@ -431,9 +436,9 @@ jobs:
             echo "::warning::Could not base64-decode WINDOWS_SIGNING_CERTIFICATE — skipping."
             exit 0
           fi
-          INSTALLER=$(ls dist-artifacts/*.exe | head -n1)
+          INSTALLER=$(ls build/*.exe | head -n1)
           if [ -z "$INSTALLER" ]; then
-            echo "::warning::No installer found in dist-artifacts/ — skipping signing."
+            echo "::warning::No installer found in build/ — skipping signing."
             rm -f "$CERT_FILE"
             exit 0
           fi
@@ -445,7 +450,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: turbotalk-windows-x64
-          path: dist-artifacts/*
+          path: build/*.exe
           if-no-files-found: error
           retention-days: 1
 

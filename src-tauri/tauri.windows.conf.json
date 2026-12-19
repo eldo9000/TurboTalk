@@ -1,11 +1,12 @@
 {
   "bundle": {
-    "resources": [
-      "binaries/whisper.dll",
-      "binaries/ggml.dll",
-      "binaries/ggml-base.dll",
-      "binaries/ggml-cpu.dll",
-      "binaries/onnxruntime.dll"
-    ]
+    "resources": {
+      "binaries/whisper.dll": "whisper.dll",
+      "binaries/ggml.dll": "ggml.dll",
+      "binaries/ggml-base.dll": "ggml-base.dll",
+      "binaries/ggml-cpu.dll": "ggml-cpu.dll",
+      "binaries/onnxruntime.dll": "onnxruntime.dll",
+      "binaries/ggml-silero-v5.1.2.bin": "ggml-silero-v5.1.2.bin"
+    }
   }
 }

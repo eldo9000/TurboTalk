@@ -892,7 +892,7 @@
       case 'paste-error': {
         recording = false;
         transcribing = false;
-        transcriptError = payload || "Couldn't paste — check Accessibility permission";
+        transcriptError = payload || "Couldn't paste. Copy the transcript from History.";
         const t4 = window.setTimeout(() => { transcriptError = ''; pendingTimeouts.delete(t4); }, 5000);
         pendingTimeouts.add(t4);
         break;
@@ -901,7 +901,7 @@
       case 'paste-copied': {
         recording = false;
         transcribing = false;
-        transcriptNotice = payload || 'Auto-paste blocked. Copied to clipboard; press Command-V.';
+        transcriptNotice = payload || 'Auto-paste blocked. The transcript is on your clipboard.';
         const t5 = window.setTimeout(() => { transcriptNotice = ''; pendingTimeouts.delete(t5); }, 5000);
         pendingTimeouts.add(t5);
         break;

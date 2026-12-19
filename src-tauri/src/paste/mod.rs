@@ -3,7 +3,7 @@
 // Platform strategy:
 //   macOS: Three-tier — direct AX injection (native text fields),
 //          clipboard + Cmd+V (webviews/Electron), clipboard-only fallback.
-//   Windows: Clipboard snapshot + window activation + Ctrl+V via enigo.
+//   Windows: Guarded clipboard + SendInput, or direct Unicode input.
 //   Linux: Legacy arboard + enigo (unchanged).
 //
 // `legacy.rs` holds the Linux paste and `frontmost_app()` (used by hotkey.rs).
@@ -249,7 +249,12 @@ pub fn paste_live(
     _app: &tauri::AppHandle,
     _clip: &mut LiveClipboard,
 ) -> anyhow::Result<()> {
-    anyhow::bail!("live paste is only supported on macOS")
+    #[cfg(windows)]
+    {
+        win_paste::type_text(_text)
+    }
+    #[cfg(not(windows))]
+    anyhow::bail!("live paste unavailable")
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -257,7 +262,7 @@ pub fn live_restore(_app: &tauri::AppHandle, _clip: &mut LiveClipboard) {}
 
 #[cfg(not(target_os = "macos"))]
 pub fn frontmost_app_on_main(_app: &tauri::AppHandle) -> Option<String> {
-    None
+    frontmost_app()
 }
 
 #[cfg(target_os = "macos")]
@@ -271,7 +276,7 @@ fn accessibility_trusted() -> bool {
 
 #[cfg(target_os = "windows")]
 pub fn paste(text: &str, _app: &tauri::AppHandle) -> anyhow::Result<bool> {
-    win_paste::paste(text)
+    win_paste::paste(text, _app)
 }
 
 #[cfg(target_os = "linux")]

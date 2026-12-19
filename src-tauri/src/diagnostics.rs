@@ -213,29 +213,10 @@ fn collect_os_version() -> String {
 fn collect_keyboard_layout() -> String {
     #[cfg(target_os = "windows")]
     {
-        let ps_script = r#"
-Add-Type @"
-using System;
-using System.Runtime.InteropServices;
-public class KB {
-    [DllImport("user32.dll")] public static extern IntPtr GetKeyboardLayout(uint id);
-}
-"@
-[KB]::GetKeyboardLayout(0).ToString()
-"#;
-        match std::process::Command::new("powershell")
-            .args(["-NoProfile", "-Command", ps_script])
-            .output()
-        {
-            Ok(o) => {
-                let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
-                if s.is_empty() {
-                    "unavailable".into()
-                } else {
-                    s
-                }
-            }
-            Err(_) => "unavailable".into(),
+        use winapi::um::winuser::{GetForegroundWindow, GetKeyboardLayout, GetWindowThreadProcessId};
+        unsafe {
+            let thread = GetWindowThreadProcessId(GetForegroundWindow(), std::ptr::null_mut());
+            format!("{:x}", GetKeyboardLayout(thread) as usize)
         }
     }
 

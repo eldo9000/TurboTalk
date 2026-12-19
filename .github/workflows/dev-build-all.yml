@@ -139,7 +139,7 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: windows-dev-cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
+          key: windows-dev-cargo-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
             windows-dev-cargo-
 
@@ -149,13 +149,18 @@ jobs:
       - name: Fetch Whisper sidecars
         run: npm run fetch-sidecars
 
+      - name: Fetch Windows voice activity detection assets
+        run: |
+          npm run fetch-vad-model
+          node scripts/fetch-onnxruntime.mjs
+
       - name: Build
-        run: npm run package
+        run: npm run package:windows
 
       - name: Upload installer
         uses: actions/upload-artifact@v4
         with:
           name: TurboTalk-windows-x64-dev
-          path: dist-artifacts/*
+          path: build/*.exe
           if-no-files-found: error
           retention-days: 1

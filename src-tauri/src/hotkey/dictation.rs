@@ -11,6 +11,17 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tauri::{tray::TrayIcon, AppHandle, Manager};
 
+const PASTE_COPIED: &str = if cfg!(target_os = "macos") {
+    "Auto-paste blocked. Press Command-V to paste from the clipboard."
+} else {
+    "Auto-paste blocked. Press Ctrl+V to paste from the clipboard."
+};
+const PASTE_ERROR: &str = if cfg!(target_os = "macos") {
+    "Couldn't paste — check Accessibility permission"
+} else {
+    "Couldn't paste. Copy the transcript from History."
+};
+
 /// Payload for the additive `focus-changed-before-paste` event.
 /// Emitted only when the frontmost-app identifier captured at
 /// recording start differs from the one captured immediately before paste.
@@ -466,11 +477,7 @@ fn paste_and_teardown(
                 "[paste] copied-fallback job_id={job_id_opt:?}"
             ));
             session_metrics::record_paste_failure();
-            emit_critical(
-                app,
-                "paste-copied",
-                "Auto-paste blocked. Copied to clipboard; press Command-V.".to_string(),
-            );
+            emit_critical(app, "paste-copied", PASTE_COPIED.to_string());
         }
         Err(e) => {
             crate::diagnostic_log::emergency_trace(format!(
@@ -478,11 +485,7 @@ fn paste_and_teardown(
             ));
             tracing::error!("[paste job_id={:?}] {:?}", job_id_opt, e);
             session_metrics::record_paste_failure();
-            emit_critical(
-                app,
-                "paste-error",
-                "Couldn't paste — check Accessibility permission".to_string(),
-            );
+            emit_critical(app, "paste-error", PASTE_ERROR.to_string());
         }
     }
 
@@ -1046,8 +1049,7 @@ pub(super) fn ptt_up_impl(
                                         emit_critical(
                                             &app,
                                             "paste-copied",
-                                            "Auto-paste blocked. Copied to clipboard; press Command-V."
-                                                .to_string(),
+                                            PASTE_COPIED.to_string(),
                                         );
                                     }
                                     Err(e) => {
@@ -1060,12 +1062,7 @@ pub(super) fn ptt_up_impl(
                                             e
                                         );
                                         session_metrics::record_paste_failure();
-                                        emit_critical(
-                                            &app,
-                                            "paste-error",
-                                            "Couldn't paste — check Accessibility permission"
-                                                .to_string(),
-                                        );
+                                        emit_critical(&app, "paste-error", PASTE_ERROR.to_string());
                                     }
                                 }
                             }

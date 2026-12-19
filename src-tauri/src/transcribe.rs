@@ -678,6 +678,8 @@ pub struct WhisperBackend {
     spawn_lock: Mutex<()>,
     /// The long-lived whisper-server child process. Set at construction,
     /// cleared by `abort()` or the `Drop` impl.
+    #[cfg(windows)]
+    _server_job: Option<std::os::windows::io::OwnedHandle>,
     server_child: parking_lot::Mutex<Option<std::process::Child>>,
     /// Port the server is listening on.
     server_port: u16,
@@ -878,6 +880,8 @@ impl WhisperBackend {
             }
         }
         let mut child = KillOnDrop(Some(child));
+        #[cfg(windows)]
+        let server_job = own_server(child.0.as_ref().expect("new child"))?;
 
         // Responsive readiness poll instead of a flat 500ms sleep.
         // Check every 50ms whether the server has either died (binary/signature/
@@ -967,6 +971,8 @@ impl WhisperBackend {
             model,
             vocabulary: cfg.cleanup.vocabulary.clone(),
             spawn_lock: Mutex::new(()),
+            #[cfg(windows)]
+            _server_job: Some(server_job),
             server_child: parking_lot::Mutex::new(child.0.take()),
             server_port: port,
             http_client,
@@ -1352,6 +1358,7 @@ pub fn prewarm_in_flight() -> bool {
 /// platform-specific paths.
 /// instead of a generic `pkill -f whisper-server` so it only kills
 /// TurboTalk's own whisper-server, not another user's or another instance's.
+#[cfg(not(windows))]
 pub fn kill_orphans() {
     // Resolve the exact binary path so pkill only matches TurboTalk's
     // own whisper-server instance. Falls back to the generic name if
@@ -1387,23 +1394,6 @@ pub fn kill_orphans() {
                 Ok(_) => {} // exit 1 = no matching process, normal case
                 Err(e) => tracing::warn!("[transcribe] kill_orphans: pkill failed: {}", e),
             }
-        }
-    }
-    #[cfg(target_os = "windows")]
-    {
-        let mut cmd = std::process::Command::new("taskkill");
-        cmd.args(["/F", "/IM", "whisper-server.exe"]);
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000);
-        }
-        let result = cmd.output();
-        match result {
-            Ok(out) if out.status.success() => {
-                tracing::info!("[transcribe] kill_orphans: terminated leftover whisper-server(s)");
-            }
-            Ok(_) => {} // exit 1 = no matching process, normal case
-            Err(e) => tracing::warn!("[transcribe] kill_orphans: taskkill failed: {}", e),
         }
     }
 }
@@ -1918,13 +1908,12 @@ mod tests {
     }
 
     #[test]
-    fn validate_model_path_rejects_etc_hosts() {
+    fn validate_model_path_rejects_existing_external_file() {
         let tmp = tempdir().expect("tempdir");
         let canon_dir = tmp.path().canonicalize().expect("canon dir");
 
-        // /etc/hosts exists on macOS and Linux but is outside the models dir.
-        let result = validate_model_path("/etc/hosts", &canon_dir);
-        assert!(result.is_err(), "expected /etc/hosts to be rejected");
+        let outside = tempfile::NamedTempFile::new().expect("external file");
+        let result = validate_model_path(outside.path().to_str().expect("path"), &canon_dir);
         let err = result.unwrap_err().to_string();
         assert!(
             err.contains("outside the allowed models directory"),
@@ -2291,6 +2280,8 @@ mod tests {
             model: PathBuf::from("/nonexistent"),
             vocabulary: vec![],
             spawn_lock: Mutex::new(()),
+            #[cfg(windows)]
+            _server_job: None,
             server_child: parking_lot::Mutex::new(None),
             server_port: 0,
             http_client: reqwest::blocking::Client::new(),
@@ -2302,4 +2293,71 @@ mod tests {
         // Slot remains None.
         assert!(worker.server_child.lock().is_none());
     }
+}
+
+/// The last handle closes even on an abnormal application exit. Never search
+/// for or terminate other processes by executable name.
+#[cfg(windows)]
+fn own_server(child: &std::process::Child) -> std::io::Result<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use winapi::um::{jobapi2::*, winnt::*};
+    unsafe {
+        let raw = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
+        if raw.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        let job = OwnedHandle::from_raw_handle(raw.cast());
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if SetInformationJobObject(
+            raw,
+            JobObjectExtendedLimitInformation,
+            (&mut limits as *mut JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+            std::mem::size_of_val(&limits) as u32,
+        ) == 0
+            || AssignProcessToJobObject(raw, child.as_raw_handle().cast()) == 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(job)
+    }
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn server_job_closes_only_its_own_child() {
+    use std::os::windows::io::AsRawHandle;
+    use std::process::{Command, Stdio};
+    // Two copies of this test binary simulate servers with identical image
+    // names. Both block on their stdin pipes until the parent lets them go.
+    const FLAG: &str = "TURBOTALK_JOB_CHILD";
+    if std::env::var_os(FLAG).is_some() {
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line).unwrap();
+        return;
+    }
+    let spawn = || {
+        Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "transcribe::server_job_closes_only_its_own_child",
+            ])
+            .env(FLAG, "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let mut owned = spawn();
+    let mut other = spawn();
+    let job = own_server(&owned).unwrap();
+    assert!(owned.try_wait().unwrap().is_none());
+    drop(job);
+    let wait =
+        unsafe { winapi::um::synchapi::WaitForSingleObject(owned.as_raw_handle().cast(), 5000) };
+    assert_eq!(wait, winapi::um::winbase::WAIT_OBJECT_0);
+    assert!(other.try_wait().unwrap().is_none());
+    drop(other.stdin.take());
+    assert!(other.wait().unwrap().success());
+    owned.wait().unwrap();
 }

@@ -1,38 +1,25 @@
-//! Windows push-to-talk via `WH_KEYBOARD_LL` low-level keyboard hook.
-//!
-//! Installs a global low-level keyboard hook on a dedicated message-pumping
-//! thread. The hook callback processes each keyboard event, matches the
-//! configured PTT hotkey and Escape cancel, and dispatches to the
-//! `Controller` layer.
+//! Low-level mouse and keyboard hooks run on a dedicated message loop.
+//! A single worker dispatches matching events to the dictation controllers.
 
 use super::Controller;
 use crate::recorder::Recorder;
 use parking_lot::Mutex;
 use serde::Serialize;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{tray::TrayIcon, AppHandle};
 use winapi::shared::minwindef::{HINSTANCE, LPARAM, LRESULT, WPARAM};
-use winapi::shared::windef::HHOOK;
 use winapi::um::winuser::{
     CallNextHookEx, GetMessageW, SetWindowsHookExW, UnhookWindowsHookEx, KBDLLHOOKSTRUCT, MSG,
-    WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    WH_KEYBOARD_LL, WM_KEYDOWN, WM_SYSKEYDOWN,
 };
 
-// LLKHF_* constants — winapi 0.3 does not expose these; values from
-// Windows SDK `winuser.h`.
-const LLKHF_EXTENDED: u32 = 0x0001;
+use winapi::um::winuser::{
+    MSLLHOOKSTRUCT, WH_MOUSE_LL, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_XBUTTONDOWN, WM_XBUTTONUP,
+};
 const LLKHF_INJECTED: u32 = 0x0010;
-const LLKHF_ALTDOWN: u32 = 0x0020;
-const LLKHF_UP: u32 = 0x0080;
-
-/// Hook handle stored for cleanup inside the hook thread.
-static HOOK_HANDLE: AtomicUsize = AtomicUsize::new(0);
-
-/// Thread ID stored so an external caller can post WM_QUIT to shut down
-/// the hook thread cleanly.
-static HOOK_THREAD_ID: AtomicU32 = AtomicU32::new(0);
+const LLMHF_INJECTED: u32 = 1;
 
 static LISTENER_ALIVE: AtomicBool = AtomicBool::new(false);
 static HOOK_INSTALLED: AtomicBool = AtomicBool::new(false);
@@ -68,7 +55,7 @@ pub struct HotkeyProbe {
 
 pub fn diagnostic_probe() -> HotkeyProbe {
     HotkeyProbe {
-        method: "WH_KEYBOARD_LL low-level hook (message pump)".into(),
+        method: "WH_KEYBOARD_LL + WH_MOUSE_LL (message pump)".into(),
         listener_alive: LISTENER_ALIVE.load(Ordering::Relaxed),
         hook_installed: HOOK_INSTALLED.load(Ordering::Relaxed),
         key_event_count: KEY_EVENT_COUNT.load(Ordering::Relaxed),
@@ -108,18 +95,11 @@ fn vk_codes_for_name(name: &str) -> &'static [u32] {
         "f22" => &[0x85],
         "f23" => &[0x86],
         "f24" => &[0x87],
-        // Mouse buttons — listed for completeness but not supported by
-        // WH_KEYBOARD_LL. A separate WH_MOUSE_LL hook would be needed.
         "mouse_middle" => &[0x04],
         "mouse_back" => &[0x05],
         "mouse_forward" => &[0x06],
         _ => &[],
     }
-}
-
-/// True when the key name maps to a keyboard VK (not a mouse button).
-fn is_keyboard_key(name: &str) -> bool {
-    !matches!(name, "mouse_middle" | "mouse_back" | "mouse_forward")
 }
 
 struct HookContext {
@@ -129,10 +109,52 @@ struct HookContext {
     hotkey_state: Arc<parking_lot::RwLock<crate::settings::HotkeyConfig>>,
 }
 
-/// The context is stored behind a Mutex so the hook callback can read it.
-/// Since both spawn() and the callback run on the same thread, contention
-/// is zero in practice.
-static HOOK_CTX: Mutex<Option<Arc<HookContext>>> = Mutex::new(None);
+// Keep app locks, IPC and media operations off the input thread. A single
+// consumer preserves press/release order even during slow cancellation.
+static EVENTS: Mutex<Option<std::sync::mpsc::Sender<(u32, bool)>>> = Mutex::new(None);
+
+fn mouse_button(message: u32, data: u32) -> Option<(u32, bool)> {
+    match message {
+        WM_MBUTTONDOWN | WM_MBUTTONUP => Some((4, message == WM_MBUTTONDOWN)),
+        WM_XBUTTONDOWN | WM_XBUTTONUP => {
+            let vk = match data >> 16 {
+                1 => 5,
+                2 => 6,
+                _ => return None,
+            };
+            Some((vk, message == WM_XBUTTONDOWN))
+        }
+        _ => None,
+    }
+}
+
+unsafe extern "system" fn mouse_callback(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if code >= 0
+        && matches!(
+            w as u32,
+            WM_MBUTTONDOWN | WM_MBUTTONUP | WM_XBUTTONDOWN | WM_XBUTTONUP
+        )
+    {
+        let event = &*(l as *const MSLLHOOKSTRUCT);
+        if event.flags & LLMHF_INJECTED == 0 {
+            if let Some((vk, down)) = mouse_button(w as u32, event.mouseData) {
+                if vk == HOTKEY_VK.load(Ordering::Relaxed) {
+                    if dispatch(vk, down) {
+                        return 1;
+                    }
+                }
+            }
+        }
+    }
+    CallNextHookEx(std::ptr::null_mut(), code, w, l)
+}
+
+fn dispatch(vk: u32, down: bool) -> bool {
+    EVENTS
+        .lock()
+        .as_ref()
+        .is_some_and(|tx| tx.send((vk, down)).is_ok())
+}
 
 /// Low-level keyboard hook callback. Runs on the hook thread during
 /// `GetMessageW` processing.
@@ -182,56 +204,30 @@ unsafe fn _hook_callback_impl(code: i32, w_param: WPARAM, l_param: LPARAM) -> LR
         return CallNextHookEx(std::ptr::null_mut(), code, w_param, l_param);
     }
 
-    // ── Slow path: hotkey actually matches — acquire context ────────────
-    let ctx_guard = HOOK_CTX.lock();
-    let Some(ctx) = ctx_guard.as_ref() else {
-        return CallNextHookEx(std::ptr::null_mut(), code, w_param, l_param);
-    };
+    dispatch(vk, matches!(w_param as u32, WM_KEYDOWN | WM_SYSKEYDOWN));
+    CallNextHookEx(std::ptr::null_mut(), code, w_param, l_param)
+}
 
-    if is_escape {
-        match w_param as u32 {
-            WM_KEYDOWN | WM_SYSKEYDOWN => {
-                if !ESC_KEY_HELD.swap(true, Ordering::AcqRel) {
-                    ESC_CANCEL_COUNT.fetch_add(1, Ordering::Relaxed);
-                    let controller = {
-                        let hk = ctx.hotkey_state.read();
-                        Controller::from_mode(&hk.mode, &ctx.recorder, &ctx.tray_icon, &ctx.app)
-                    };
-                    controller.cancel_if_busy();
-                }
-            }
-            WM_KEYUP | WM_SYSKEYUP => {
-                ESC_KEY_HELD.store(false, Ordering::Release);
-            }
-            _ => {}
-        }
-        return CallNextHookEx(std::ptr::null_mut(), code, w_param, l_param);
-    }
-
-    // ── PTT hotkey ──────────────────────────────────────────────────────
+fn handle(ctx: &HookContext, vk: u32, down: bool) {
     let controller = {
         let hk = ctx.hotkey_state.read();
         Controller::from_mode(&hk.mode, &ctx.recorder, &ctx.tray_icon, &ctx.app)
     };
-
-    match w_param as u32 {
-        WM_KEYDOWN | WM_SYSKEYDOWN => {
-            if !PTT_KEY_HELD.swap(true, Ordering::AcqRel) {
-                if CANCEL_ON_HOLD.load(Ordering::Relaxed) {
-                    controller.arm_hold_cancel_if_busy();
-                }
-                controller.press();
-            }
+    if vk == 0x1B {
+        if !ESC_KEY_HELD.swap(down, Ordering::AcqRel) && down {
+            ESC_CANCEL_COUNT.fetch_add(1, Ordering::Relaxed);
+            controller.cancel_if_busy();
         }
-        WM_KEYUP | WM_SYSKEYUP => {
-            if PTT_KEY_HELD.swap(false, Ordering::AcqRel) {
-                controller.release();
+    } else if PTT_KEY_HELD.swap(down, Ordering::AcqRel) != down {
+        if down {
+            if CANCEL_ON_HOLD.load(Ordering::Relaxed) {
+                controller.arm_hold_cancel_if_busy();
             }
+            controller.press();
+        } else {
+            controller.release();
         }
-        _ => {}
     }
-
-    CallNextHookEx(std::ptr::null_mut(), code, w_param, l_param)
 }
 
 pub fn spawn(
@@ -254,13 +250,6 @@ pub fn spawn(
             if vks.is_empty() {
                 tracing::warn!("[hotkey] unknown hotkey key {:?} on Windows", hk.key);
             }
-            if !is_keyboard_key(&hk.key) {
-                tracing::warn!(
-                    "[hotkey] mouse button key {:?} is not captured by WH_KEYBOARD_LL; \
-                     PTT will not respond to this key",
-                    hk.key,
-                );
-            }
             (vk, hk.cancel_on_esc, hk.cancel_on_hold)
         };
 
@@ -270,17 +259,19 @@ pub fn spawn(
 
         LISTENER_STARTED_MS.store(epoch_ms(), Ordering::Relaxed);
 
-        *HOOK_CTX.lock() = Some(Arc::new(HookContext {
+        let ctx = HookContext {
             recorder,
             tray_icon: tray_icon.clone(),
             app: app.clone(),
             hotkey_state,
-        }));
-
-        HOOK_THREAD_ID.store(
-            unsafe { winapi::um::processthreadsapi::GetCurrentThreadId() },
-            Ordering::Relaxed,
-        );
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        *EVENTS.lock() = Some(tx);
+        std::thread::spawn(move || {
+            for (vk, down) in rx {
+                handle(&ctx, vk, down);
+            }
+        });
 
         // Install the low-level keyboard hook.
         // dwThreadId = 0 (global hook); hmod = NULL since the hook proc
@@ -288,13 +279,32 @@ pub fn spawn(
         let hook =
             unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_callback), 0 as HINSTANCE, 0) };
 
+        let mouse = unsafe {
+            SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_callback), std::ptr::null_mut(), 0)
+        };
+        if mouse.is_null() || hook.is_null() {
+            super::effects::emit_critical(
+                &app,
+                "ui-error",
+                super::effects::UiError {
+                    kind: "hotkey",
+                    message: "Could not install the Windows hotkey listener. Restart Turbo Talk."
+                        .into(),
+                    recoverable: true,
+                },
+            );
+        }
         if hook.is_null() {
+            if !mouse.is_null() {
+                unsafe {
+                    UnhookWindowsHookEx(mouse);
+                }
+            }
             tracing::error!("[hotkey] SetWindowsHookExW(WH_KEYBOARD_LL) failed");
-            *HOOK_CTX.lock() = None;
+            *EVENTS.lock() = None;
             return;
         }
 
-        HOOK_HANDLE.store(hook as usize, Ordering::Relaxed);
         HOOK_INSTALLED.store(true, Ordering::Relaxed);
         LISTENER_ALIVE.store(true, Ordering::Relaxed);
         tracing::info!("[hotkey] Win32 WH_KEYBOARD_LL hook installed");
@@ -316,13 +326,15 @@ pub fn spawn(
         }
 
         // ── Cleanup ──────────────────────────────────────────────────────
-        let hook_ptr = HOOK_HANDLE.load(Ordering::Relaxed) as HHOOK;
-        if !hook_ptr.is_null() {
+        if !mouse.is_null() {
             unsafe {
-                UnhookWindowsHookEx(hook_ptr);
+                UnhookWindowsHookEx(mouse);
             }
         }
-        *HOOK_CTX.lock() = None;
+        unsafe {
+            UnhookWindowsHookEx(hook);
+        }
+        *EVENTS.lock() = None;
         LISTENER_ALIVE.store(false, Ordering::Relaxed);
         HOOK_INSTALLED.store(false, Ordering::Relaxed);
         tracing::info!("[hotkey] Win32 WH_KEYBOARD_LL hook stopped");
@@ -348,12 +360,6 @@ pub fn update_hotkey_vk(key_name: &str, cancel_on_esc: bool, cancel_on_hold: boo
     if vks.is_empty() {
         tracing::warn!("[hotkey] unknown hotkey key {:?} on Windows", key_name);
     }
-    if !is_keyboard_key(key_name) {
-        tracing::warn!(
-            "[hotkey] mouse button key {:?} is not captured by WH_KEYBOARD_LL",
-            key_name,
-        );
-    }
 }
 
 pub fn accessibility_trusted() -> bool {
@@ -362,4 +368,18 @@ pub fn accessibility_trusted() -> bool {
 
 pub fn iohid_listener_running() -> bool {
     false
+}
+
+#[test]
+fn mouse_bindings_match_native_messages() {
+    for (name, data, press, release) in [
+        ("mouse_middle", 0, WM_MBUTTONDOWN, WM_MBUTTONUP),
+        ("mouse_back", 1 << 16, WM_XBUTTONDOWN, WM_XBUTTONUP),
+        ("mouse_forward", 2 << 16, WM_XBUTTONDOWN, WM_XBUTTONUP),
+    ] {
+        let vk = vk_codes_for_name(name)[0];
+        assert_eq!(mouse_button(press, data), Some((vk, true)));
+        assert_eq!(mouse_button(release, data), Some((vk, false)));
+    }
+    assert_eq!(mouse_button(WM_XBUTTONDOWN, 0), None);
 }

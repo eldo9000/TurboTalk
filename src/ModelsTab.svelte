@@ -38,6 +38,8 @@
     actions,
   } = $props();
 
+  const modelFolder = $derived(altModels[0]?.path_hint?.replace(/[\\/][^\\/]+$/, '') ?? '');
+
   const customPath = $derived(
     cfgModels.find(p => !KNOWN_FILENAMES.some(fn => p.endsWith(fn))) ?? ''
   );
@@ -285,7 +287,9 @@
         </div>
       {/if}
       <div class="tt-row tt-row-col">
-        <p class="tt-desc">Models are stored in <code class="tt-code">~/.config/turbotalk/models/{cfgBackend}/</code>.</p>
+        {#if modelFolder}
+          <p class="tt-desc">Models are stored in <code class="tt-code" style="overflow-wrap: anywhere">{modelFolder}</code>.</p>
+        {/if}
       </div>
     </div>
   {/if}

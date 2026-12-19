@@ -285,7 +285,7 @@
           data-tip="Play a low beep when dictation has errors">Error</button>
       </div>
     </div>
-    <div class="tt-row tt-row-field tt-recording-threshold-row" data-tip="Volume for chimes (macOS follows system Alert Volume)">
+    <div class="tt-row tt-row-field tt-recording-threshold-row" data-tip="Volume for recording and completion sounds">
       <span class="tt-lbl tt-lbl-fixed">Volume: {Math.round(cfgSoundVolume * 100)}%</span>
       <input
         type="range"
@@ -317,7 +317,7 @@
         />
       </div>
     </div>
-    <div class="tt-row tt-row-field" data-tip="Start TurboTalk automatically when you log in to macOS">
+    <div class="tt-row tt-row-field" data-tip="Start Turbo Talk automatically when you sign in">
       <span class="tt-lbl">Startup</span>
       <div class="tt-multi tt-system-actions tt-startup-actions">
         <button

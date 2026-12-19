@@ -1,39 +1,35 @@
-use anyhow;
-use winapi::shared::minwindef::UINT;
-use winapi::shared::ntdef::HANDLE;
-use winapi::um::errhandlingapi::GetLastError;
+//! One clipboard transaction. Never reinterpret bitmap, OLE or private
+//! handles as movable global memory. Use Unicode input for rich clipboards.
+use anyhow::{bail, Result};
+use winapi::shared::minwindef::HGLOBAL;
+use winapi::shared::windef::HWND;
 use winapi::um::winbase::{GlobalAlloc, GlobalFree, GlobalLock, GlobalSize, GlobalUnlock, GHND};
-use winapi::um::winuser::{
-    CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
-    GetClipboardSequenceNumber, OpenClipboard, SetClipboardData, CF_UNICODETEXT,
-};
+use winapi::um::winuser::*;
 
-/// Full snapshot of every clipboard format at a point in time.
-pub struct ClipboardSnapshot {
-    pub seq_num: u32,
-    pub formats: Vec<ClipboardFormat>,
-}
-
-pub struct ClipboardFormat {
-    pub format: u32,
-    pub data: Vec<u8>,
-}
-
-// ── Drop guard ────────────────────────────────────────────────────────────
-
-/// Opens the clipboard on construction, closes it on drop.
-struct ClipboardGuard;
-
-impl ClipboardGuard {
-    fn open() -> anyhow::Result<Self> {
-        match unsafe { OpenClipboard(std::ptr::null_mut()) } {
-            0 => anyhow::bail!("OpenClipboard failed: {}", unsafe { GetLastError() }),
-            _ => Ok(Self),
+struct Open;
+impl Open {
+    fn new(owner: HWND) -> Result<Self> {
+        if owner.is_null() || unsafe { OpenClipboard(owner) } == 0 {
+            bail!("Cannot open clipboard: {}", std::io::Error::last_os_error());
         }
+        Ok(Self)
+    }
+    fn replace(&self, data: Option<Block>) -> Result<()> {
+        unsafe {
+            if EmptyClipboard() == 0 {
+                return Err(std::io::Error::last_os_error().into());
+            }
+            if let Some(block) = data {
+                if SetClipboardData(CF_UNICODETEXT, block.0.cast()).is_null() {
+                    return Err(std::io::Error::last_os_error().into());
+                }
+                std::mem::forget(block); // Windows owns the allocation now.
+            }
+        }
+        Ok(())
     }
 }
-
-impl Drop for ClipboardGuard {
+impl Drop for Open {
     fn drop(&mut self) {
         unsafe {
             CloseClipboard();
@@ -41,149 +37,239 @@ impl Drop for ClipboardGuard {
     }
 }
 
-// ─── Public API ───────────────────────────────────────────────────────────
-
-/// Save every format currently on the clipboard.
-pub fn snapshot() -> anyhow::Result<ClipboardSnapshot> {
-    let seq_num = unsafe { GetClipboardSequenceNumber() };
-    let _guard = ClipboardGuard::open()?;
-
-    let mut formats: Vec<ClipboardFormat> = Vec::new();
-    let mut format: UINT = 0;
-
-    loop {
-        format = unsafe { EnumClipboardFormats(format) };
-        if format == 0 {
-            break;
-        }
-
-        let handle = unsafe { GetClipboardData(format) };
-        if handle.is_null() {
-            continue;
-        }
-
-        let size = unsafe { GlobalSize(handle as _) };
-        if size == 0 {
-            continue;
-        }
-
-        let ptr = unsafe { GlobalLock(handle as _) };
-        if ptr.is_null() {
-            continue;
-        }
-
-        let mut data = vec![0u8; size];
+struct Block(HGLOBAL);
+impl Drop for Block {
+    fn drop(&mut self) {
         unsafe {
-            std::ptr::copy_nonoverlapping(ptr as *const u8, data.as_mut_ptr(), data.len());
-            GlobalUnlock(handle as _);
+            GlobalFree(self.0);
         }
-
-        formats.push(ClipboardFormat { format, data });
     }
-
-    Ok(ClipboardSnapshot { seq_num, formats })
 }
-
-/// Clear the clipboard and write `text` as CF_UNICODETEXT.
-pub fn write_text(text: &str) -> anyhow::Result<()> {
-    let utf16: Vec<u16> = text.encode_utf16().collect();
-    let byte_size = (utf16.len() + 1) * std::mem::size_of::<u16>();
-
-    let handle = unsafe { GlobalAlloc(GHND, byte_size) };
-    if handle.is_null() {
-        anyhow::bail!("GlobalAlloc failed: {}", unsafe { GetLastError() });
-    }
-
-    let ptr = unsafe { GlobalLock(handle) };
-    if ptr.is_null() {
+impl Block {
+    fn new(units: &[u16]) -> Result<Self> {
         unsafe {
-            GlobalFree(handle);
-        }
-        anyhow::bail!("GlobalLock failed: {}", unsafe { GetLastError() });
-    }
-
-    unsafe {
-        std::ptr::copy_nonoverlapping(utf16.as_ptr(), ptr as *mut u16, utf16.len());
-        *(ptr as *mut u16).add(utf16.len()) = 0;
-        GlobalUnlock(handle);
-    }
-
-    let _guard = ClipboardGuard::open()?;
-
-    unsafe {
-        EmptyClipboard();
-    }
-
-    let ret = unsafe { SetClipboardData(CF_UNICODETEXT, handle as HANDLE) };
-    if ret.is_null() {
-        unsafe {
-            GlobalFree(handle);
-        }
-        anyhow::bail!("SetClipboardData failed: {}", unsafe { GetLastError() });
-    }
-
-    Ok(())
-}
-
-/// Restore a previously-saved clipboard snapshot.
-///
-/// Returns `Ok(true)` if restore happened, `Ok(false)` if clipboard was
-/// modified since the snapshot was taken (restore skipped).
-pub fn restore(snapshot: &ClipboardSnapshot) -> anyhow::Result<bool> {
-    let current_seq = unsafe { GetClipboardSequenceNumber() };
-    if current_seq != snapshot.seq_num {
-        tracing::warn!(
-            "[win_clipboard] clipboard changed (seq {}) during paste — restore skipped",
-            current_seq,
-        );
-        return Ok(false);
-    }
-
-    let _guard = ClipboardGuard::open()?;
-
-    unsafe {
-        EmptyClipboard();
-    }
-
-    for fmt in &snapshot.formats {
-        let handle = unsafe { GlobalAlloc(GHND, fmt.data.len()) };
-        if handle.is_null() {
-            tracing::warn!(
-                "[win_clipboard] GlobalAlloc failed for format {}",
-                fmt.format
-            );
-            continue;
-        }
-
-        let ptr = unsafe { GlobalLock(handle) };
-        if ptr.is_null() {
-            unsafe {
-                GlobalFree(handle);
+            let raw = GlobalAlloc(GHND, std::mem::size_of_val(units));
+            if raw.is_null() {
+                return Err(std::io::Error::last_os_error().into());
             }
-            tracing::warn!(
-                "[win_clipboard] GlobalLock failed for format {}",
-                fmt.format
-            );
-            continue;
+            let block = Self(raw);
+            let dst = GlobalLock(raw);
+            if dst.is_null() {
+                return Err(std::io::Error::last_os_error().into());
+            }
+            std::ptr::copy_nonoverlapping(units.as_ptr(), dst.cast(), units.len());
+            GlobalUnlock(raw);
+            Ok(block)
         }
+    }
+}
 
-        unsafe {
-            std::ptr::copy_nonoverlapping(fmt.data.as_ptr(), ptr as *mut u8, fmt.data.len());
-            GlobalUnlock(handle);
+pub struct Restore {
+    owner: HWND,
+    previous: Option<Block>,
+    written: u32,
+}
+impl Restore {
+    pub fn apply(self) -> Result<bool> {
+        let open = Open::new(self.owner)?;
+        if self.written == 0 || unsafe { GetClipboardSequenceNumber() } != self.written {
+            return Ok(false);
         }
+        open.replace(self.previous)?;
+        Ok(true)
+    }
+}
 
-        let ret = unsafe { SetClipboardData(fmt.format, handle as HANDLE) };
-        if ret.is_null() {
-            tracing::warn!(
-                "[win_clipboard] SetClipboardData failed for format {}: {}",
-                fmt.format,
-                unsafe { GetLastError() }
-            );
-            unsafe {
-                GlobalFree(handle);
+pub enum Prepared {
+    Direct,
+    Clipboard(Option<Restore>),
+}
+
+fn plain_text_only() -> bool {
+    unsafe {
+        let mut format = 0;
+        loop {
+            winapi::um::errhandlingapi::SetLastError(0);
+            format = EnumClipboardFormats(format);
+            match format {
+                0 => return winapi::um::errhandlingapi::GetLastError() == 0,
+                CF_UNICODETEXT | CF_TEXT | CF_OEMTEXT | CF_LOCALE => (),
+                _ => return false,
             }
         }
     }
+}
 
-    Ok(true)
+fn read_text() -> Result<Block> {
+    unsafe {
+        let handle = GetClipboardData(CF_UNICODETEXT);
+        if handle.is_null() {
+            bail!("clipboard text unavailable");
+        }
+        let size = GlobalSize(handle.cast());
+        if size < 2 || size > 16 * 1024 * 1024 {
+            bail!("unsupported clipboard size");
+        }
+        let src = GlobalLock(handle.cast());
+        if src.is_null() {
+            bail!("cannot lock clipboard text");
+        }
+        let units = std::slice::from_raw_parts(src.cast::<u16>(), size / 2);
+        let result = match units.iter().position(|u| *u == 0) {
+            Some(end) => Block::new(&units[..=end]),
+            None => Err(anyhow::anyhow!("unterminated clipboard text")),
+        };
+        GlobalUnlock(handle.cast());
+        result
+    }
+}
+
+pub fn prepare(owner: HWND, text: &str, restore: bool) -> Result<Prepared> {
+    let block = Block::new(&text.encode_utf16().chain([0]).collect::<Vec<_>>())?;
+    let open = Open::new(owner)?;
+    let previous = if restore && unsafe { CountClipboardFormats() } != 0 {
+        if !plain_text_only() {
+            return Ok(Prepared::Direct);
+        }
+        match read_text() {
+            Ok(data) => Some(data),
+            Err(_) => return Ok(Prepared::Direct),
+        }
+    } else {
+        None
+    };
+    if let Err(err) = open.replace(Some(block)) {
+        if restore && unsafe { CountClipboardFormats() } == 0 {
+            open.replace(previous)?;
+        }
+        return Err(err);
+    }
+    let written = unsafe { GetClipboardSequenceNumber() };
+    Ok(Prepared::Clipboard(restore.then_some(Restore {
+        owner,
+        previous,
+        written,
+    })))
+}
+// Isolate clipboard ownership and formats. Keep the real Win32 global memory APIs.
+#[cfg(test)]
+use fixture::{
+    CloseClipboard, CountClipboardFormats, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
+    GetClipboardSequenceNumber, OpenClipboard, SetClipboardData,
+};
+#[cfg(test)]
+#[allow(non_snake_case)]
+mod fixture {
+    use super::*;
+    use std::cell::RefCell;
+    use winapi::shared::ntdef::HANDLE;
+    #[derive(Default)]
+    struct Clip {
+        data: Option<Block>,
+        open: bool,
+        rich: bool,
+        fail: bool,
+        version: u32,
+    }
+    thread_local! { static CLIP: RefCell<Clip> = RefCell::default(); }
+    pub(super) unsafe fn OpenClipboard(_: HWND) -> i32 {
+        CLIP.with(|c| (!std::mem::replace(&mut c.borrow_mut().open, true)) as i32)
+    }
+    pub(super) unsafe fn CloseClipboard() {
+        CLIP.with(|c| c.borrow_mut().open = false);
+    }
+    pub(super) unsafe fn CountClipboardFormats() -> i32 {
+        CLIP.with(|c| c.borrow().data.is_some() as i32)
+    }
+    pub(super) unsafe fn EnumClipboardFormats(last: u32) -> u32 {
+        CLIP.with(|c| {
+            if last != 0 {
+                0
+            } else if c.borrow().rich {
+                CF_BITMAP
+            } else {
+                CF_UNICODETEXT
+            }
+        })
+    }
+    pub(super) unsafe fn GetClipboardSequenceNumber() -> u32 {
+        CLIP.with(|c| {
+            assert!(c.borrow().open);
+            c.borrow().version
+        })
+    }
+    pub(super) unsafe fn GetClipboardData(_: u32) -> HANDLE {
+        CLIP.with(|c| c.borrow().data.as_ref().unwrap().0.cast())
+    }
+    pub(super) unsafe fn EmptyClipboard() -> i32 {
+        CLIP.with(|c| {
+            let mut c = c.borrow_mut();
+            assert!(c.open);
+            c.data = None;
+            c.version += 1;
+            1
+        })
+    }
+    pub(super) unsafe fn SetClipboardData(_: u32, data: HANDLE) -> HANDLE {
+        CLIP.with(|c| {
+            let mut c = c.borrow_mut();
+            assert!(c.open);
+            if std::mem::take(&mut c.fail) {
+                return std::ptr::null_mut();
+            }
+            c.data = Some(Block(data.cast()));
+            c.version += 1;
+            data
+        })
+    }
+
+    #[test]
+    fn clipboard_transaction() {
+        use std::ptr::null_mut;
+        unsafe {
+            let hwnd = HWND_MESSAGE;
+            let read = || {
+                let _open = Open::new(hwnd).unwrap();
+                let block = read_text().unwrap();
+                let ptr = GlobalLock(block.0);
+                let units = std::slice::from_raw_parts(ptr.cast::<u16>(), GlobalSize(block.0) / 2);
+                let value = String::from_utf16_lossy(units)
+                    .trim_end_matches(char::from(0))
+                    .to_owned();
+                GlobalUnlock(block.0);
+                value
+            };
+            let write = |s| match prepare(hwnd, s, true).unwrap() {
+                Prepared::Clipboard(Some(saved)) => saved,
+                _ => panic!("expected text snapshot"),
+            };
+            assert!(prepare(null_mut(), "bad", false).is_err());
+            assert!(write("first").apply().unwrap());
+            assert_eq!(CountClipboardFormats(), 0);
+            assert!(matches!(
+                prepare(hwnd, "original", false).unwrap(),
+                Prepared::Clipboard(None)
+            ));
+            let saved = write("Café 🌍");
+            assert_eq!(read(), "Café 🌍");
+            assert!(saved.apply().unwrap());
+            assert_eq!(read(), "original");
+            let stale = write("dictation");
+            prepare(hwnd, "new copy", false).unwrap();
+            assert!(!stale.apply().unwrap());
+            assert_eq!(read(), "new copy");
+
+            CLIP.with(|c| c.borrow_mut().fail = true);
+            assert!(prepare(hwnd, "bad", true).is_err());
+            assert_eq!(read(), "new copy");
+            CLIP.with(|c| c.borrow_mut().rich = true);
+            assert!(matches!(
+                prepare(hwnd, "rich", true).unwrap(),
+                Prepared::Direct
+            ));
+            assert_eq!(read(), "new copy");
+            let _locked = Open::new(hwnd).unwrap();
+            assert!(prepare(hwnd, "locked", false).is_err());
+        }
+    }
 }

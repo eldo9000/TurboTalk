@@ -5892,6 +5892,7 @@ dependencies = [
  "transcribe-rs",
  "url",
  "winapi",
+ "windows 0.62.2",
 ]
 
 [[package]]

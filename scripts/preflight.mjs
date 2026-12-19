@@ -40,6 +40,8 @@ switch (process.platform) {
       'src-tauri/binaries/ggml.dll',
       'src-tauri/binaries/ggml-base.dll',
       'src-tauri/binaries/ggml-cpu.dll',
+      'src-tauri/binaries/onnxruntime.dll',
+      'src-tauri/binaries/ggml-silero-v5.1.2.bin',
     ];
     break;
   case 'linux':
@@ -111,6 +113,9 @@ if (process.platform === 'darwin') {
     process.exit(1);
   }
 
+}
+
+if (['darwin', 'win32'].includes(process.platform)) {
   const vad = resolve(repoRoot, 'src-tauri/binaries/ggml-silero-v5.1.2.bin');
   const vadSize = statSync(vad).size;
   if (vadSize < 10_000) {

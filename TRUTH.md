@@ -2,6 +2,10 @@
 
 What this project can honestly claim today. Updated when a claim changes.
 
+## Windows x64 verification · 2026-12-19
+
+The 0.9.8 NSIS update preserved existing settings and history. Installed Turbo Talk opened Settings and recognized the selected Parakeet English model. Both installed Whisper executables ran with --help. The Silero model and DLLs were verified beside them. The Rust Parakeet backend transcribed a generated WAV exactly using the installed model. This run did not verify physical mic-to-paste, media control, or live input in a target editor. The Windows clipboard regression uses a simulated clipboard. Earlier platform notes below describe prior builds.
+
 **Operating model tier:** Tier 1 (small app, obvious behavior, personal-use scope). See `../Business-OS/standards/LIBRE-SOFTWARE-STANDARDS.md` §15.
 
 ---

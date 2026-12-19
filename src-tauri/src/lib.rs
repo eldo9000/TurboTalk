@@ -1224,7 +1224,9 @@ fn list_models_for_family(family: String) -> Vec<ModelDescriptor> {
                 description: "english-only · fastest".to_string(),
                 size: "660 MB".to_string(),
                 download_url: "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v2-onnx".to_string(),
-                path_hint: ".config/turbotalk/models/parakeet/tdt-0.6b-v2/".to_string(),
+                path_hint: crate::transcribe_backends::parakeet::variant_dir("tdt-0.6b-v2")
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default(),
                 installed: parakeet_installed("tdt-0.6b-v2"),
                 recommended: true,
             },
@@ -1235,7 +1237,9 @@ fn list_models_for_family(family: String) -> Vec<ModelDescriptor> {
                 description: "multilingual · 25 european languages".to_string(),
                 size: "660 MB".to_string(),
                 download_url: "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx".to_string(),
-                path_hint: ".config/turbotalk/models/parakeet/tdt-0.6b-v3/".to_string(),
+                path_hint: crate::transcribe_backends::parakeet::variant_dir("tdt-0.6b-v3")
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default(),
                 installed: parakeet_installed("tdt-0.6b-v3"),
                 recommended: false,
             },
@@ -1640,6 +1644,7 @@ pub fn run() {
 
             // Kill any whisper-server orphans left by a previous SIGKILL or
             // rapid dev-mode restart before this run can build a fresh one.
+            #[cfg(not(windows))]
             transcribe::kill_orphans();
             // Eagerly prewarm the transcription model at startup so the first
             // dictation press arms instantly without the yellow "connecting"
